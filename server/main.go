@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,16 +35,19 @@ type stateData struct {
 }
 
 type server struct {
-	publicDir   string
-	dataFile    string
-	stateFile   string
-	backupDir   string
-	configFiles []string
-	token       string
-	static      http.Handler
-	iconClient  *http.Client
-	iconSem     chan struct{}
-	mu          sync.Mutex
+	publicDir    string
+	dataFile     string
+	stateFile    string
+	backupDir    string
+	configFiles  []string
+	token        string
+	static       http.Handler
+	iconClient   *http.Client
+	iconSem      chan struct{}
+	speedBuf     []byte
+	speedSem     chan struct{}
+	speedLimiter *rateLimiter
+	mu           sync.Mutex
 }
 
 func main() {
@@ -61,10 +66,13 @@ func main() {
 			envOr("SILNAV_CONFIG_FILE", "/config/sites.js"),
 			"/usr/share/nginx/html/config/sites.js",
 		},
-		token:      os.Getenv("SILNAV_ADMIN_TOKEN"),
-		static:     http.FileServer(http.Dir(publicDir)),
-		iconClient: newIconClient(),
-		iconSem:    make(chan struct{}, 4),
+		token:        os.Getenv("SILNAV_ADMIN_TOKEN"),
+		static:       http.FileServer(http.Dir(publicDir)),
+		iconClient:   newIconClient(),
+		iconSem:      make(chan struct{}, 4),
+		speedBuf:     newSpeedBuffer(1 << 20),
+		speedSem:     make(chan struct{}, 4),
+		speedLimiter: newRateLimiter(64, time.Minute),
 	}
 
 	mux := http.NewServeMux()
@@ -74,6 +82,8 @@ func main() {
 	mux.HandleFunc("/api/backups", s.handleBackups)
 	mux.HandleFunc("/api/restore", s.handleRestore)
 	mux.HandleFunc("/api/icon", s.handleIcon)
+	mux.HandleFunc("/api/speedtest/ping", s.handleSpeedPing)
+	mux.HandleFunc("/api/speedtest/down", s.handleSpeedDownload)
 	mux.Handle("/", s)
 
 	httpServer := &http.Server{
@@ -144,8 +154,26 @@ func writeAtomic(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(encoded, '\n'), 0o600); err != nil {
+	dir := filepath.Dir(path)
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmp)
+	}
+	if err := tmpFile.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmpFile.Write(append(encoded, '\n')); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
@@ -605,6 +633,8 @@ func (s *server) handleOrder(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "排序数据格式错误")
 			return
 		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if err := writeAtomic(s.dataFile, order); err != nil {
 			writeError(w, http.StatusInternalServerError, "无法保存排序配置")
 			return
@@ -646,5 +676,206 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+	}
+}
+
+const (
+	minSpeedBytes     = 64 << 10
+	defaultSpeedBytes = 4 << 20
+	maxSpeedBytes     = 8 << 20
+	speedChunkSize    = 64 << 10
+)
+
+type rateBucket struct {
+	count int
+	reset time.Time
+}
+
+type rateLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	buckets map[string]*rateBucket
+}
+
+func newRateLimiter(limit int, window time.Duration) *rateLimiter {
+	return &rateLimiter{
+		limit:   limit,
+		window:  window,
+		buckets: make(map[string]*rateBucket),
+	}
+}
+
+func (rl *rateLimiter) allow(key string, now time.Time) bool {
+	if rl == nil || rl.limit <= 0 {
+		return true
+	}
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if len(rl.buckets) > 512 {
+		for k, b := range rl.buckets {
+			if now.After(b.reset) {
+				delete(rl.buckets, k)
+			}
+		}
+	}
+	b, ok := rl.buckets[key]
+	if !ok || now.After(b.reset) {
+		rl.buckets[key] = &rateBucket{count: 1, reset: now.Add(rl.window)}
+		return true
+	}
+	if b.count >= rl.limit {
+		return false
+	}
+	b.count++
+	return true
+}
+
+func clientRateKey(r *http.Request) string {
+	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+		return cfIP
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		if first, _, ok := strings.Cut(xff, ","); ok {
+			xff = strings.TrimSpace(first)
+		}
+		if xff != "" {
+			return xff
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func newSpeedBuffer(size int) []byte {
+	buf := make([]byte, size)
+	if _, err := rand.Read(buf); err != nil {
+		for i := range buf {
+			buf[i] = byte((i*31 + 17) & 0xff)
+		}
+	}
+	return buf
+}
+
+func extractCFPop(cfRay string) string {
+	cfRay = strings.TrimSpace(cfRay)
+	if cfRay == "" {
+		return ""
+	}
+	idx := strings.LastIndexByte(cfRay, '-')
+	if idx < 0 || idx+1 >= len(cfRay) {
+		return ""
+	}
+	pop := strings.ToUpper(strings.TrimSpace(cfRay[idx+1:]))
+	if len(pop) < 2 || len(pop) > 8 {
+		return ""
+	}
+	for i := 0; i < len(pop); i++ {
+		c := pop[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return ""
+		}
+	}
+	return pop
+}
+
+func setNoCacheSpeedHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+}
+
+func (s *server) handleSpeedPing(w http.ResponseWriter, r *http.Request) {
+	setNoCacheSpeedHeaders(w)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeError(w, http.StatusMethodNotAllowed, "不支持此请求方法")
+		return
+	}
+	cfRay := strings.TrimSpace(r.Header.Get("CF-Ray"))
+	viaCf := cfRay != "" || r.Header.Get("CF-Connecting-IP") != ""
+	pop := extractCFPop(cfRay)
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"viaCf": viaCf,
+		"cfPop": pop,
+	})
+}
+
+func (s *server) handleSpeedDownload(w http.ResponseWriter, r *http.Request) {
+	setNoCacheSpeedHeaders(w)
+	if r.Method != http.MethodGet {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Allow", "GET")
+		writeError(w, http.StatusMethodNotAllowed, "不支持此请求方法")
+		return
+	}
+	total := int64(defaultSpeedBytes)
+	if raw := strings.TrimSpace(r.URL.Query().Get("bytes")); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			total = parsed
+		}
+	}
+	if total < minSpeedBytes {
+		total = minSpeedBytes
+	}
+	if total > maxSpeedBytes {
+		total = maxSpeedBytes
+	}
+
+	if !s.speedLimiter.allow(clientRateKey(r), time.Now()) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		writeError(w, http.StatusTooManyRequests, "测速过于频繁，请稍后再试")
+		return
+	}
+
+	select {
+	case s.speedSem <- struct{}{}:
+		defer func() { <-s.speedSem }()
+	default:
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		writeError(w, http.StatusTooManyRequests, "测速连接数过多，请稍后重试")
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
+	w.Header().Set("X-Silnav-Speedtest", "1")
+	w.WriteHeader(http.StatusOK)
+
+	buf := s.speedBuf
+	if len(buf) == 0 {
+		buf = newSpeedBuffer(speedChunkSize)
+	}
+	offset := int(time.Now().UnixNano()&0x7fffffff) % len(buf)
+	remaining := total
+	ctx := r.Context()
+	for remaining > 0 {
+		if ctx.Err() != nil {
+			return
+		}
+		n := int64(speedChunkSize)
+		if remaining < n {
+			n = remaining
+		}
+		if offset+int(n) > len(buf) {
+			n = int64(len(buf) - offset)
+		}
+		if _, err := w.Write(buf[offset : offset+int(n)]); err != nil {
+			return
+		}
+		remaining -= n
+		offset = (offset + int(n)) % len(buf)
 	}
 }

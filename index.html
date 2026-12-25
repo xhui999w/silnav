@@ -127,10 +127,16 @@
     width:58px;min-height:54px;padding:7px 4px 6px;border:0;border-radius:12px;
     background:transparent;color:var(--nav-fg);cursor:pointer;flex:0 0 auto;
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
-    transition:background-color .16s ease,color .16s ease,transform .16s ease;
+    transition:background-color .16s ease,color .16s ease,transform .16s ease,box-shadow .16s ease;
+    touch-action:pan-y;
   }
   .cat-tab:hover{background:var(--nav-hover-bg);color:var(--nav-active-fg);}
   .cat-tab.active{background:var(--nav-active-bg);color:var(--nav-active-fg);}
+  .cat-tab.drop-target{
+    background:var(--accent-bg);color:var(--nav-active-fg);
+    box-shadow:inset 0 0 0 1.5px var(--accent);transform:scale(1.05);
+  }
+  .cat-tab.cat-dragging{opacity:.42;cursor:grabbing;}
   .cat-tab svg{width:19px;height:19px;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;}
   .cat-tab-label{
     width:100%;font-size:11px;font-weight:500;line-height:1.25;text-align:center;
@@ -606,6 +612,103 @@
     .clock-time{font-size:48px;}
     .search-wrap{margin-top:14px;}
   }
+
+  /* 网络测速弹窗 */
+  .speed-box{width:440px;max-width:100%;}
+  .speed-head{
+    display:flex;align-items:center;gap:10px;padding-bottom:12px;margin-bottom:16px;
+    border-bottom:1px solid var(--border);
+  }
+  .speed-head-title{font-size:16px;font-weight:600;color:var(--text);}
+  .speed-route-badge{
+    margin-left:auto;padding:3px 9px;border-radius:9999px;font-size:12px;font-weight:500;
+    background:var(--accent-bg);color:var(--nav-active-fg);white-space:nowrap;
+  }
+  .speed-close{
+    width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:var(--muted);
+    cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;
+    transition:background-color .15s ease,color .15s ease;
+  }
+  .speed-close:hover{background:var(--accent-bg);color:var(--text);}
+  .speed-close svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;}
+
+  .speed-primary{display:flex;flex-direction:column;gap:4px;}
+  .speed-primary-label{font-size:12px;color:var(--muted);}
+  .speed-primary-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;}
+  .speed-peak-val{
+    font-size:40px;font-weight:600;line-height:1.05;letter-spacing:-.02em;
+    color:var(--text);font-variant-numeric:tabular-nums;
+  }
+  .speed-peak-unit{font-size:15px;font-weight:500;color:var(--muted);}
+  .speed-peak-mbps{
+    margin-left:auto;font-size:13px;font-weight:500;color:var(--muted);
+    font-variant-numeric:tabular-nums;
+  }
+  .speed-status-line{
+    margin-top:4px;font-size:12px;color:var(--muted);min-height:18px;
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+  }
+  .speed-progress-track{
+    width:100%;height:4px;border-radius:9999px;background:var(--border);overflow:hidden;margin-top:8px;
+  }
+  .speed-progress-fill{
+    width:0%;height:100%;border-radius:inherit;background:var(--accent);
+    transition:width .16s linear;
+  }
+
+  .speed-chart-wrap{
+    margin-top:14px;border:1px solid var(--border);border-radius:10px;
+    padding:10px 10px 6px;background:rgba(128,128,128,.04);position:relative;
+  }
+  .speed-chart{width:100%;height:84px;display:block;overflow:visible;}
+  .speed-chart-grid{stroke:var(--border);stroke-width:1;stroke-dasharray:3 3;}
+  .speed-chart-peak-line{stroke:var(--accent);stroke-width:1;stroke-dasharray:4 3;opacity:.55;}
+  .speed-chart-area{fill:var(--accent);opacity:.14;}
+  .speed-chart-line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+  .speed-chart-caption{
+    display:flex;justify-content:space-between;margin-top:4px;font-size:12px;color:var(--muted);
+    font-variant-numeric:tabular-nums;
+  }
+
+  .speed-metrics{
+    margin-top:14px;padding:12px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;
+  }
+  .speed-metric{min-width:0;}
+  .speed-metric-label{font-size:12px;color:var(--muted);}
+  .speed-metric-val{
+    margin-top:3px;font-size:15px;font-weight:600;color:var(--text);
+    font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .speed-metric-sub{
+    margin-top:1px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .speed-err{color:var(--danger);font-size:12px;margin-top:10px;min-height:0;}
+  .speed-err:empty{display:none;}
+  .speed-foot{
+    margin-top:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;
+  }
+  .speed-foot .btn-primary{white-space:nowrap;flex-shrink:0;}
+  .speed-foot-note{font-size:12px;color:var(--muted);line-height:1.45;min-width:0;}
+  .speed-history{margin-top:14px;padding-top:12px;border-top:1px solid var(--border);}
+  .speed-history.hidden{display:none;}
+  .speed-history-head{
+    display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;
+    font-size:12px;color:var(--muted);
+  }
+  .speed-history-clear{
+    border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:2px 6px;border-radius:6px;
+  }
+  .speed-history-clear:hover{background:var(--accent-bg);color:var(--nav-active-fg);}
+  .speed-history-list{display:flex;flex-direction:column;gap:4px;max-height:120px;overflow-y:auto;}
+  .speed-history-row{
+    display:grid;grid-template-columns:84px minmax(0,1fr) auto auto;align-items:center;gap:8px;
+    font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;padding:3px 2px;
+  }
+  .speed-history-route{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text);}
+  .speed-history-peak{font-weight:600;color:var(--text);white-space:nowrap;}
+  .speed-history-ping{white-space:nowrap;}
 </style>
 </head>
 <body>
@@ -640,6 +743,13 @@
             <path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/>
           </svg>
           <span class="net-label" id="netLabel">外网</span>
+        </button>
+        <button type="button" class="tool-btn icon-only" id="speedTestToggle" title="网络测速（检测最高载入速度）" aria-label="网络测速">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.6 17.4a9 9 0 1 1 14.8 0"/>
+            <path d="M12 13l4.2-4.2"/>
+            <circle cx="12" cy="14" r="1.4" fill="currentColor" stroke="none"/>
+          </svg>
         </button>
         <button type="button" class="tool-btn icon-only" id="toggleTheme" title="切换主题" aria-label="切换主题">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -702,6 +812,7 @@
 <!-- 设置与管理悬浮菜单 -->
 <div class="manage-menu hidden" id="manageMenu" role="menu">
   <button type="button" class="manage-item" id="quickAddSite">添加网址</button>
+  <button type="button" class="manage-item" id="menuSpeedTest">网络测速</button>
   <div class="manage-sep"></div>
   <button type="button" class="manage-item" id="importConfig">导入配置</button>
   <button type="button" class="manage-item" id="exportConfig">导出配置</button>
@@ -769,6 +880,76 @@
   </div>
 </div>
 
+<!-- 网络测速弹窗 -->
+<div class="modal hidden" id="speedModal" role="dialog" aria-modal="true" aria-labelledby="speedModalTitle">
+  <div class="modal-box speed-box">
+    <div class="speed-head">
+      <span class="speed-head-title" id="speedModalTitle">网络测速</span>
+      <span class="speed-route-badge" id="speedRouteBadge">等待测速</span>
+      <button type="button" class="speed-close" id="speedClose" title="关闭" aria-label="关闭测速窗口">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="speed-primary">
+      <div class="speed-primary-label">最高载入速度（下载峰值）</div>
+      <div class="speed-primary-row">
+        <span class="speed-peak-val" id="speedPeakVal">--</span>
+        <span class="speed-peak-unit" id="speedPeakUnit">MB/s</span>
+        <span class="speed-peak-mbps" id="speedPeakMbps">-- Mbps</span>
+      </div>
+      <div class="speed-status-line">
+        <span id="speedStatusText">点击「开始测速」检测当前线路载入速度</span>
+        <span id="speedLiveVal"></span>
+      </div>
+      <div class="speed-progress-track" aria-hidden="true">
+        <div class="speed-progress-fill" id="speedProgress"></div>
+      </div>
+    </div>
+    <div class="speed-chart-wrap">
+      <svg class="speed-chart" id="speedChart" viewBox="0 0 380 84" preserveAspectRatio="none" aria-label="实时载入速度曲线">
+        <line class="speed-chart-grid" x1="0" y1="21" x2="380" y2="21"/>
+        <line class="speed-chart-grid" x1="0" y1="52" x2="380" y2="52"/>
+        <line class="speed-chart-peak-line" id="speedChartPeakLine" x1="0" y1="84" x2="380" y2="84" style="display:none;"/>
+        <path class="speed-chart-area" id="speedChartArea" d=""/>
+        <path class="speed-chart-line" id="speedChartLine" d=""/>
+      </svg>
+      <div class="speed-chart-caption">
+        <span>实时速度变化</span>
+        <span id="speedChartScale">量程：自动</span>
+      </div>
+    </div>
+    <div class="speed-metrics">
+      <div class="speed-metric">
+        <div class="speed-metric-label">平均载入</div>
+        <div class="speed-metric-val" id="speedAvgVal">--</div>
+        <div class="speed-metric-sub" id="speedAvgMbps">-- Mbps</div>
+      </div>
+      <div class="speed-metric">
+        <div class="speed-metric-label">连接延迟</div>
+        <div class="speed-metric-val" id="speedPingVal">--</div>
+        <div class="speed-metric-sub" id="speedJitterVal">抖动 --</div>
+      </div>
+      <div class="speed-metric">
+        <div class="speed-metric-label">已测流量</div>
+        <div class="speed-metric-val" id="speedBytesVal">--</div>
+        <div class="speed-metric-sub" id="speedDurationVal">0.0 秒</div>
+      </div>
+    </div>
+    <div class="speed-err" id="speedErr"></div>
+    <div class="speed-history hidden" id="speedHistory">
+      <div class="speed-history-head">
+        <span>最近测速对比</span>
+        <button type="button" class="speed-history-clear" id="speedHistoryClear">清空</button>
+      </div>
+      <div class="speed-history-list" id="speedHistoryList"></div>
+    </div>
+    <div class="speed-foot">
+      <span class="speed-foot-note">测量浏览器经当前线路（含 CF 反代）访问本站的实际下行吞吐</span>
+      <button type="button" class="btn-primary" id="speedActionBtn">开始测速</button>
+    </div>
+  </div>
+</div>
+
 <!-- 管理令牌弹窗 -->
 <div class="modal hidden" id="tokenModal" role="dialog" aria-modal="true" aria-labelledby="tokenModalTitle">
   <form class="modal-box" id="tokenForm" style="width:340px;">
@@ -801,6 +982,17 @@
   function safeUrl(u){
     var s = (typeof u === 'string') ? u.trim() : '';
     return (/^https?:\/\//i.test(s)) ? s : '';
+  }
+  function bindBackdropClose(backdropEl, onClose){
+    var downOnBackdrop = false;
+    backdropEl.addEventListener('pointerdown', function(e){
+      downOnBackdrop = (e.button === 0 && e.target === backdropEl);
+    });
+    backdropEl.addEventListener('pointerup', function(e){
+      if(downOnBackdrop && e.target === backdropEl) onClose();
+      downOnBackdrop = false;
+    });
+    backdropEl.addEventListener('pointercancel', function(){ downOnBackdrop = false; });
   }
 
   // ---------- 品牌标识渲染（桌面左侧顶部 + 移动端左上角） ----------
@@ -1182,6 +1374,7 @@
     hidden: 'nav_hidden',
     theme: 'nav_theme',
     activeCat: 'nav_active_cat',
+    speedHistory: 'nav_speed_history',
     remoteMigrated: 'nav_remote_migrated_v1'
   };
   var storageWarningShown = false;
@@ -1416,6 +1609,27 @@
     if(!safe) return;
     window.open(safe, '_blank', 'noopener');
   }
+  function cleanupEmptyFolders(){
+    var state = ensureSharedState();
+    var catalog = collectCatalog();
+    var removed = false;
+    var orderUpdates = {};
+    var hasOrderUpdate = false;
+    Object.keys(state.overrides).forEach(function(key){
+      if(key.indexOf(FOLDER_KEY_PREFIX) !== 0) return;
+      var val = state.overrides[key];
+      if(!isPlainObject(val) || val.type !== 'folder') return;
+      var fid = key.slice(FOLDER_KEY_PREFIX.length);
+      if(!catalog.foldersById[fid]){
+        delete state.overrides[key];
+        orderUpdates[key] = null;
+        removed = true;
+        hasOrderUpdate = true;
+      }
+    });
+    if(removed) commitStateMutation();
+    if(hasOrderUpdate) saveRemoteOrders(orderUpdates, true);
+  }
   function deleteItem(item){
     closeChipMenu();
     var name = item.name || '该网址';
@@ -1426,6 +1640,7 @@
       var hidden = loadHidden();
       if(hidden.indexOf(item.uid) < 0){ hidden.push(item.uid); saveHidden(hidden); }
     }
+    cleanupEmptyFolders();
     render(); showToast('已删除「' + name + '」');
   }
   function closeChipMenu(){
@@ -1855,9 +2070,7 @@
     enableFolderChipSorting(folderChipsEl, folder);
   }
 
-  folderModal.addEventListener('click', function(e){
-    if(e.target === folderModal) closeFolderModal();
-  });
+  bindBackdropClose(folderModal, closeFolderModal);
   document.getElementById('folderCloseBtn').addEventListener('click', closeFolderModal);
   document.getElementById('folderAddBtn').addEventListener('click', function(){
     var catalog = collectCatalog();
@@ -2017,6 +2230,7 @@
     var ghost = null, offsetX = 0, offsetY = 0, frame = 0, touchTimer = null;
     var active = false, settling = false, pointerType = '', original = [];
     var hoverTarget = null, mergeTarget = null, mergeTimer = null;
+    var sidebarDropTab = null;
     var reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     var animations = new Map();
     function items(){ return Array.prototype.slice.call(chips.querySelectorAll(':scope > .chip[data-order-key]')); }
@@ -2026,6 +2240,23 @@
       if(mergeTarget) mergeTarget.classList.remove('merge-target');
       if(ghost) ghost.classList.remove('merging');
       hoverTarget = null; mergeTarget = null;
+    }
+    function setSidebarDropTab(tab){
+      if(sidebarDropTab === tab) return;
+      if(sidebarDropTab) sidebarDropTab.classList.remove('drop-target');
+      sidebarDropTab = tab;
+      if(sidebarDropTab) sidebarDropTab.classList.add('drop-target');
+    }
+    function findSidebarDropTab(){
+      if(!dragged || dragged.dataset.itemType !== 'link') return null;
+      var tabs = sidebarNav.querySelectorAll('.cat-tab[data-cat-name]');
+      for(var i=0;i<tabs.length;i++){
+        var tab = tabs[i];
+        if(tab.dataset.catName === catName) continue;
+        var tr = tab.getBoundingClientRect();
+        if(x >= tr.left && x <= tr.right && y >= tr.top && y <= tr.bottom) return tab;
+      }
+      return null;
     }
     function findMergeCandidate(){
       if(!dragged || dragged.dataset.itemType !== 'link') return null;
@@ -2106,6 +2337,14 @@
       frame = 0;
       if(!active || !ghost) return;
       ghost.style.transform = 'translate3d('+(x-offsetX)+'px,'+(y-offsetY)+'px,0) scale(1.06)';
+      var sideTab = findSidebarDropTab();
+      if(sideTab){
+        clearMergeState();
+        setSidebarDropTab(sideTab);
+        ghost.classList.add('merging');
+        return;
+      }
+      setSidebarDropTab(null);
       var bounds = chips.getBoundingClientRect();
       if(x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom){
         clearMergeState();
@@ -2171,7 +2410,9 @@
       if(!dragged) return;
       var el = dragged, floating = ghost, wasActive = active;
       var targetForMerge = (!cancelled && active) ? mergeTarget : null;
+      var targetSideCat = (!cancelled && active && sidebarDropTab) ? sidebarDropTab.dataset.catName : '';
       clearMergeState();
+      setSidebarDropTab(null);
       var currentKeysSnapshot = getCurrentGridOrderKeys(chips);
       if(cancelled && active){
         animations.forEach(function(a){ a.cancel(); }); animations.clear();
@@ -2181,6 +2422,15 @@
       var id = pointerId;
       active = false; isDraggingChip = false; dragged = null; pointerId = null; ghost = null;
       try{ if(chips.hasPointerCapture(id)) chips.releasePointerCapture(id); }catch(ignore){}
+
+      if(targetSideCat && el._silnavItem){
+        suppressChipClickUntil = Date.now()+500;
+        if(floating) floating.remove();
+        el.classList.remove('dragging');
+        chips.classList.remove('drag-active');
+        moveItemToCategory(el._silnavItem, targetSideCat);
+        return;
+      }
 
       if(targetForMerge && el._silnavItem){
         suppressChipClickUntil = Date.now()+500;
@@ -2336,9 +2586,178 @@
       nonEmptyCats = ['我的收藏'];
       groups['我的收藏'] = [];
       topGroups['我的收藏'] = [];
+    } else {
+      nonEmptyCats = applyCategoryOrder(nonEmptyCats);
     }
     return { items:items, cats:nonEmptyCats, groups:groups, topGroups:topGroups, foldersById:foldersById };
   }
+
+  var CAT_ORDER_KEY = '__categories__';
+  function applyCategoryOrder(cats){
+    var modes = remoteOrder.modes || {};
+    var first = modes.internal && modes.internal[CAT_ORDER_KEY];
+    var second = modes.external && modes.external[CAT_ORDER_KEY];
+    var keys = (Array.isArray(first) && first.length) ? first : second;
+    if(!Array.isArray(keys) || !keys.length) return cats;
+    var rank = {};
+    keys.forEach(function(name, idx){ if(!(name in rank)) rank[name] = idx; });
+    return cats.map(function(name, idx){ return { name:name, idx:idx }; }).sort(function(a, b){
+      var ar = Object.prototype.hasOwnProperty.call(rank, a.name) ? rank[a.name] : Number.MAX_SAFE_INTEGER;
+      var br = Object.prototype.hasOwnProperty.call(rank, b.name) ? rank[b.name] : Number.MAX_SAFE_INTEGER;
+      return ar === br ? a.idx - b.idx : ar - br;
+    }).map(function(entry){ return entry.name; });
+  }
+
+  function moveItemToCategory(item, targetCat){
+    if(!item || !targetCat || item.catName === targetCat) return;
+    if(item.isNas || targetCat === 'NAS'){
+      showToast('NAS 板块使用内/外网双地址，请右键编辑切换分类', 'error');
+      return;
+    }
+    var state = ensureSharedState();
+    if(item.isUser){
+      for(var i=0;i<state.userLinks.length;i++){
+        if(state.userLinks[i].id === item.uid){
+          state.userLinks[i].category = targetCat;
+          delete state.userLinks[i].folder;
+          break;
+        }
+      }
+    } else {
+      var ov = Object.assign({}, state.overrides[item.uid] || {});
+      ov.category = targetCat;
+      delete ov.folder;
+      state.overrides[item.uid] = ov;
+    }
+    commitStateMutation();
+    cleanupEmptyFolders();
+    render();
+    showToast('已将「' + item.name + '」移至「' + targetCat + '」');
+  }
+
+  function renameCategory(oldName){
+    if(!oldName || oldName === 'NAS') return;
+    var raw = prompt('请输入「' + oldName + '」的新板块名称：', oldName);
+    if(raw == null) return;
+    var nextName = raw.trim();
+    if(!nextName || nextName === oldName) return;
+    if(nextName === 'NAS'){
+      showToast('不能将普通板块重命名为 NAS', 'error');
+      return;
+    }
+    var state = ensureSharedState();
+    var catalog = collectCatalog();
+    var links = catalog.groups[oldName] || [];
+    links.forEach(function(it){
+      if(it.isUser){
+        for(var i=0;i<state.userLinks.length;i++){
+          if(state.userLinks[i].id === it.uid){ state.userLinks[i].category = nextName; break; }
+        }
+      } else if(!it.isNas){
+        var ov = Object.assign({}, state.overrides[it.uid] || {});
+        ov.category = nextName;
+        state.overrides[it.uid] = ov;
+      }
+    });
+    Object.keys(state.overrides).forEach(function(key){
+      if(key.indexOf(FOLDER_KEY_PREFIX) !== 0) return;
+      var val = state.overrides[key];
+      if(isPlainObject(val) && val.type === 'folder' && val.category === oldName){
+        state.overrides[key] = Object.assign({}, val, { category:nextName });
+      }
+    });
+    commitStateMutation();
+
+    var orderUpdates = {};
+    var oldOrder = (remoteOrder.modes && ((remoteOrder.modes.internal && remoteOrder.modes.internal[oldName]) || (remoteOrder.modes.external && remoteOrder.modes.external[oldName]))) || null;
+    if(Array.isArray(oldOrder) && oldOrder.length){
+      orderUpdates[nextName] = oldOrder;
+      orderUpdates[oldName] = null;
+    }
+    var nextCatList = visibleCats.map(function(c){ return c === oldName ? nextName : c; });
+    orderUpdates[CAT_ORDER_KEY] = nextCatList.filter(function(c, idx){ return nextCatList.indexOf(c) === idx; });
+    saveRemoteOrders(orderUpdates, true);
+
+    if(activeCat === oldName){
+      activeCat = nextName;
+      safeSetText(STORAGE_KEYS.activeCat, activeCat);
+    }
+    render();
+    showToast('板块已重命名为「' + nextName + '」');
+  }
+
+  function openCategoryMenu(catName, x, y){
+    chipMenu.innerHTML = '';
+    addChipMenuButton('添加网址到此板块', function(){ closeChipMenu(); openModal(catName); });
+    if(catName !== 'NAS'){
+      addChipMenuButton('重命名板块', function(){ closeChipMenu(); renameCategory(catName); });
+    }
+    positionChipMenu(x, y);
+  }
+
+  var suppressCatClickUntil = 0;
+  function enableSidebarSorting(){
+    var dragged = null, pointerId = null, startY = 0, y = 0, active = false, original = [];
+    function tabs(){ return Array.prototype.slice.call(sidebarNav.querySelectorAll(':scope > .cat-tab[data-cat-name]')); }
+    sidebarNav.addEventListener('pointerdown', function(e){
+      if(dragged || !e.isPrimary || e.button !== 0 || searchInput.value.trim()) return;
+      var tab = e.target.closest('.cat-tab[data-cat-name]');
+      if(!tab || tab.parentNode !== sidebarNav) return;
+      if(tabs().length < 2) return;
+      dragged = tab; pointerId = e.pointerId; startY = y = e.clientY; original = tabs();
+    });
+    sidebarNav.addEventListener('pointermove', function(e){
+      if(!dragged || e.pointerId !== pointerId) return;
+      y = e.clientY;
+      if(!active && Math.abs(y - startY) > 8){
+        active = true;
+        dragged.classList.add('cat-dragging');
+        try{ sidebarNav.setPointerCapture(pointerId); }catch(ignore){}
+        suppressCatClickUntil = Date.now() + 500;
+      }
+      if(!active) return;
+      e.preventDefault();
+      var list = tabs();
+      var nearest = -1, bestDist = Infinity;
+      list.forEach(function(el, idx){
+        var r = el.getBoundingClientRect();
+        var d = Math.abs(y - (r.top + r.height / 2));
+        if(d < bestDist){ bestDist = d; nearest = idx; }
+      });
+      if(nearest >= 0){
+        var oldIdx = list.indexOf(dragged);
+        if(nearest !== oldIdx){
+          var rest = list.filter(function(el){ return el !== dragged; });
+          sidebarNav.insertBefore(dragged, rest[nearest] || null);
+        }
+      }
+    }, {passive:false});
+    function finish(cancelled){
+      if(!dragged) return;
+      var el = dragged, wasActive = active, id = pointerId;
+      if(cancelled && wasActive){
+        original.forEach(function(item){ sidebarNav.appendChild(item); });
+      }
+      active = false; dragged = null; pointerId = null;
+      el.classList.remove('cat-dragging');
+      try{ if(sidebarNav.hasPointerCapture(id)) sidebarNav.releasePointerCapture(id); }catch(ignore){}
+      if(wasActive){
+        suppressCatClickUntil = Date.now() + 500;
+        var nowList = tabs();
+        var changed = nowList.some(function(item, i){ return item !== original[i]; });
+        if(!cancelled && changed){
+          var nextNames = nowList.map(function(item){ return item.dataset.catName; });
+          visibleCats = nextNames;
+          saveRemoteOrder(CAT_ORDER_KEY, nextNames);
+          render();
+        }
+      }
+    }
+    sidebarNav.addEventListener('pointerup', function(e){ if(e.pointerId === pointerId) finish(false); });
+    sidebarNav.addEventListener('pointercancel', function(e){ if(e.pointerId === pointerId) finish(true); });
+    sidebarNav.addEventListener('lostpointercapture', function(e){ if(e.pointerId === pointerId) finish(true); });
+  }
+  enableSidebarSorting();
 
   function selectCategory(catName, slideDir){
     if(!catName) return;
@@ -2370,18 +2789,24 @@
       var tab = document.createElement('button');
       tab.type = 'button';
       tab.className = 'cat-tab' + (isActive ? ' active' : '');
+      tab.dataset.catName = catName;
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
-      tab.title = catName;
+      tab.title = catName + '（拖动可排序 · 右键管理）';
       tab.innerHTML = categoryIconSvg(catName);
       var lbl = document.createElement('span');
       lbl.className = 'cat-tab-label';
       lbl.textContent = catName;
       tab.appendChild(lbl);
       tab.addEventListener('click', function(){
+        if(Date.now() < suppressCatClickUntil) return;
         var oldIdx = cats.indexOf(activeCat);
         var newIdx = cats.indexOf(catName);
         selectCategory(catName, newIdx > oldIdx ? 1 : (newIdx < oldIdx ? -1 : 0));
+      });
+      tab.addEventListener('contextmenu', function(e){
+        e.preventDefault(); e.stopPropagation();
+        openCategoryMenu(catName, e.clientX, e.clientY);
       });
       sidebarNav.appendChild(tab);
 
@@ -2517,6 +2942,7 @@
   function isOverlayOpen(){
     return !modal.classList.contains('hidden') ||
       !folderModal.classList.contains('hidden') ||
+      !speedModal.classList.contains('hidden') ||
       !document.getElementById('tokenModal').classList.contains('hidden') ||
       !manageMenu.classList.contains('hidden') ||
       !chipMenu.classList.contains('hidden') ||
@@ -2688,9 +3114,17 @@
       var hidden = loadHidden();
       if(hidden.indexOf(editingCfgId) < 0){ hidden.push(editingCfgId); saveHidden(hidden); }
     }
+    cleanupEmptyFolders();
     closeModal(); render(); showToast('已删除「' + name + '」');
   });
-  modal.addEventListener('click', function(e){ if(e.target === modal) closeModal(); });
+  bindBackdropClose(modal, closeModal);
+  bindBackdropClose(document.getElementById('tokenModal'), closeTokenModal);
+  [mName, mInternal, mUrl, mCatNew, mIconText, mIcon].forEach(function(input){
+    input.addEventListener('keydown', function(e){
+      if(e.key === 'Enter'){ e.preventDefault(); document.getElementById('mSave').click(); }
+    });
+  });
+  mName.addEventListener('input', updateIconPreview);
   mUrl.addEventListener('input', autoDetectCat);
   mCatSelect.addEventListener('change', function(){
     var isNew = mCatSelect.value === '__new__';
@@ -2995,10 +3429,10 @@
   document.getElementById('repairIcons').addEventListener('click', function(){
     closeManageMenu();
     var state=ensureSharedState(), tasks=[];
-    (cfg.nas||[]).forEach(function(link,i){ var id='nas:'+i, ov=state.overrides[id]||{}; if(!(ov.icon||link.icon) && (link.external||link.internal)) tasks.push({kind:'override',id:id,url:link.external||link.internal}); });
+    (cfg.nas||[]).forEach(function(link,i){ var id='nas:'+i, ov=state.overrides[id]||{}; if(!(ov.icon||link.icon||ov.iconText||link.iconText) && (link.external||link.internal)) tasks.push({kind:'override',id:id,url:link.external||link.internal}); });
     var scope=(mode==='internal')?cfg.internal:cfg.external;
-    (scope&&scope.categories||[]).forEach(function(cat){ (cat.links||[]).forEach(function(link,i){ var id='cfg:'+cat.name+':'+i,ov=state.overrides[id]||{}; if(!(ov.icon||link.icon)&&link.url) tasks.push({kind:'override',id:id,url:link.url}); }); });
-    state.userLinks.forEach(function(link,i){ if(!link.icon) tasks.push({kind:'user',index:i,url:link.external||link.url||link.internal}); });
+    (scope&&scope.categories||[]).forEach(function(cat){ (cat.links||[]).forEach(function(link,i){ var id='cfg:'+cat.name+':'+i,ov=state.overrides[id]||{}; if(!(ov.icon||link.icon||ov.iconText||link.iconText)&&link.url) tasks.push({kind:'override',id:id,url:link.url}); }); });
+    state.userLinks.forEach(function(link,i){ if(!link.icon && !link.iconText) tasks.push({kind:'user',index:i,url:link.external||link.url||link.internal}); });
     if(!tasks.length){ showToast('没有缺失图标的网址'); return; }
     if(!confirm('将只获取 '+tasks.length+' 个缺失图标，不会覆盖已有或自定义图标。确定继续吗？')) return;
     var done=0, failed=0, cursor=0;
@@ -3095,6 +3529,7 @@
       closeManageMenu();
       if(!modal.classList.contains('hidden')){ closeModal(); return; }
       if(!document.getElementById('tokenModal').classList.contains('hidden')){ closeTokenModal(); return; }
+      if(!speedModal.classList.contains('hidden')){ closeSpeedModal(); return; }
       if(!folderModal.classList.contains('hidden')){ closeFolderModal(); return; }
       return;
     }
@@ -3113,6 +3548,418 @@
       if(prev >= 0) selectCategory(visibleCats[prev], -1);
     }
   });
+
+  // ---------- 网络测速（穿透 CF 反代，检测最高载入速度与延迟） ----------
+  var speedModal = document.getElementById('speedModal');
+  var speedRouteBadge = document.getElementById('speedRouteBadge');
+  var speedPeakVal = document.getElementById('speedPeakVal');
+  var speedPeakUnit = document.getElementById('speedPeakUnit');
+  var speedPeakMbps = document.getElementById('speedPeakMbps');
+  var speedStatusText = document.getElementById('speedStatusText');
+  var speedLiveVal = document.getElementById('speedLiveVal');
+  var speedProgress = document.getElementById('speedProgress');
+  var speedChartArea = document.getElementById('speedChartArea');
+  var speedChartLine = document.getElementById('speedChartLine');
+  var speedChartPeakLine = document.getElementById('speedChartPeakLine');
+  var speedChartScale = document.getElementById('speedChartScale');
+  var speedAvgVal = document.getElementById('speedAvgVal');
+  var speedAvgMbps = document.getElementById('speedAvgMbps');
+  var speedPingVal = document.getElementById('speedPingVal');
+  var speedJitterVal = document.getElementById('speedJitterVal');
+  var speedBytesVal = document.getElementById('speedBytesVal');
+  var speedDurationVal = document.getElementById('speedDurationVal');
+  var speedErr = document.getElementById('speedErr');
+  var speedActionBtn = document.getElementById('speedActionBtn');
+  var speedHistoryBox = document.getElementById('speedHistory');
+  var speedHistoryList = document.getElementById('speedHistoryList');
+
+  function loadSpeedHistory(){
+    try {
+      var raw = localStorage.getItem(STORAGE_KEYS.speedHistory);
+      var arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.slice(0, 6) : [];
+    } catch(e){ return []; }
+  }
+  function saveSpeedHistory(entry){
+    var arr = loadSpeedHistory();
+    arr.unshift(entry);
+    arr = arr.slice(0, 6);
+    try { localStorage.setItem(STORAGE_KEYS.speedHistory, JSON.stringify(arr)); } catch(ignore){}
+    renderSpeedHistory(arr);
+  }
+  function renderSpeedHistory(list){
+    var items = Array.isArray(list) ? list : loadSpeedHistory();
+    speedHistoryList.innerHTML = '';
+    if(!items.length){
+      speedHistoryBox.classList.add('hidden');
+      return;
+    }
+    speedHistoryBox.classList.remove('hidden');
+    items.forEach(function(it){
+      var row = document.createElement('div');
+      row.className = 'speed-history-row';
+      var t = document.createElement('span'); t.textContent = it.time || '';
+      var r = document.createElement('span'); r.className = 'speed-history-route'; r.textContent = it.route || '直连'; r.title = r.textContent;
+      var p = document.createElement('span'); p.className = 'speed-history-peak'; p.textContent = it.peak || '--';
+      var g = document.createElement('span'); g.className = 'speed-history-ping'; g.textContent = it.ping || '--';
+      row.appendChild(t); row.appendChild(r); row.appendChild(p); row.appendChild(g);
+      speedHistoryList.appendChild(row);
+    });
+  }
+  document.getElementById('speedHistoryClear').addEventListener('click', function(){
+    safeRemove(STORAGE_KEYS.speedHistory);
+    renderSpeedHistory([]);
+  });
+  renderSpeedHistory();
+
+  var cfPopNames = {
+    HKG:'香港', SIN:'新加坡', NRT:'东京', KIX:'大阪', TPE:'台北', ICN:'首尔',
+    SJC:'圣何塞', LAX:'洛杉矶', SEA:'西雅图', ORD:'芝加哥', EWR:'纽约', DFW:'达拉斯',
+    MIA:'迈阿密', FRA:'法兰克福', LHR:'伦敦', AMS:'阿姆斯特丹', CDG:'巴黎', SYD:'悉尼',
+    BOM:'孟买', KUL:'吉隆坡', BKK:'曼谷', MNL:'马尼拉', YVR:'温哥华'
+  };
+  var speedRunning = false;
+  var speedAbort = null;
+  var speedSampleTimer = null;
+  var speedRunId = 0;
+
+  function formatSpeedPair(bytesPerSec){
+    if(!isFinite(bytesPerSec) || bytesPerSec <= 0){
+      return { val:'0.00', unit:'MB/s', mbps:'0.0 Mbps', text:'0.00 MB/s' };
+    }
+    var mbpsNum = (bytesPerSec * 8) / 1000000;
+    var mbpsText = (mbpsNum >= 100 ? mbpsNum.toFixed(0) : mbpsNum.toFixed(1)) + ' Mbps';
+    var mbs = bytesPerSec / (1024 * 1024);
+    if(mbs >= 1){
+      var val = mbs >= 100 ? mbs.toFixed(1) : mbs.toFixed(2);
+      return { val:val, unit:'MB/s', mbps:mbpsText, text:val + ' MB/s' };
+    }
+    var kbs = bytesPerSec / 1024;
+    var kval = kbs >= 100 ? kbs.toFixed(0) : kbs.toFixed(1);
+    return { val:kval, unit:'KB/s', mbps:mbpsText, text:kval + ' KB/s' };
+  }
+  function formatBytesHuman(bytes){
+    if(bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    if(bytes >= 1024) return (bytes / 1024).toFixed(0) + ' KB';
+    return bytes + ' B';
+  }
+  function speedVerdict(peakBytesPerSec, viaCf){
+    var mbs = peakBytesPerSec / (1024 * 1024);
+    if(mbs >= 15) return '线路极快 · 页面与资源秒开';
+    if(mbs >= 5) return '线路流畅 · 载入体验良好';
+    if(mbs >= 1.5) return viaCf ? '线路一般 · 可正常使用，大图标加载略慢' : '线路一般 · 可正常使用';
+    return viaCf ? '速度偏慢 · 当前 CF 反代节点可能拥堵' : '速度偏慢 · 建议检查当前网络链路';
+  }
+  function renderSpeedChart(points, peakBps){
+    var W = 380, H = 84;
+    if(!points.length){
+      speedChartLine.setAttribute('d', '');
+      speedChartArea.setAttribute('d', '');
+      speedChartPeakLine.style.display = 'none';
+      speedChartScale.textContent = '量程：自动';
+      return;
+    }
+    var maxVal = Math.max(peakBps || 0, 1024 * 64);
+    points.forEach(function(p){ if(p > maxVal) maxVal = p; });
+    var ceilVal = maxVal * 1.15;
+    var stepX = points.length > 1 ? (W / (points.length - 1)) : W;
+    var coords = points.map(function(v, i){
+      var px = points.length > 1 ? (i * stepX) : W;
+      var py = H - Math.max(2, Math.min(H - 2, (v / ceilVal) * (H - 6)));
+      return { x:px, y:py };
+    });
+    var lineD = coords.map(function(c, i){ return (i === 0 ? 'M' : 'L') + c.x.toFixed(1) + ' ' + c.y.toFixed(1); }).join(' ');
+    var areaD = lineD + ' L' + coords[coords.length - 1].x.toFixed(1) + ' ' + H + ' L' + coords[0].x.toFixed(1) + ' ' + H + ' Z';
+    speedChartLine.setAttribute('d', lineD);
+    speedChartArea.setAttribute('d', areaD);
+    if(peakBps > 0){
+      var peakY = H - Math.max(2, Math.min(H - 2, (peakBps / ceilVal) * (H - 6)));
+      speedChartPeakLine.setAttribute('y1', peakY.toFixed(1));
+      speedChartPeakLine.setAttribute('y2', peakY.toFixed(1));
+      speedChartPeakLine.style.display = '';
+    } else {
+      speedChartPeakLine.style.display = 'none';
+    }
+    speedChartScale.textContent = '量程：0 – ' + formatSpeedPair(ceilVal).text;
+  }
+  function resetSpeedUI(){
+    speedRouteBadge.textContent = '准备测速';
+    speedPeakVal.textContent = '--';
+    speedPeakUnit.textContent = 'MB/s';
+    speedPeakMbps.textContent = '-- Mbps';
+    speedStatusText.textContent = '点击「开始测速」检测当前线路载入速度';
+    speedLiveVal.textContent = '';
+    speedProgress.style.width = '0%';
+    speedAvgVal.textContent = '--';
+    speedAvgMbps.textContent = '-- Mbps';
+    speedPingVal.textContent = '--';
+    speedJitterVal.textContent = '抖动 --';
+    speedBytesVal.textContent = '--';
+    speedDurationVal.textContent = '0.0 秒';
+    speedErr.textContent = '';
+    renderSpeedChart([], 0);
+  }
+  function stopSpeedTest(reasonText){
+    speedRunId++;
+    speedRunning = false;
+    clearInterval(speedSampleTimer);
+    speedSampleTimer = null;
+    if(speedAbort){ try { speedAbort.abort(); } catch(ignore){} speedAbort = null; }
+    speedActionBtn.textContent = '重新测速';
+    if(reasonText) speedStatusText.textContent = reasonText;
+  }
+  function openSpeedModal(autoStart){
+    closeManageMenu();
+    closeEngineMenu();
+    closeChipMenu();
+    speedModal.classList.remove('hidden');
+    if(autoStart && !speedRunning){
+      startSpeedTest();
+    }
+  }
+  function closeSpeedModal(){
+    if(speedRunning) stopSpeedTest('测速已停止');
+    speedModal.classList.add('hidden');
+  }
+
+  function startSpeedTest(){
+    if(speedRunning){
+      stopSpeedTest('测速已手动停止');
+      return;
+    }
+    var myRun = ++speedRunId;
+    speedRunning = true;
+    speedAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var signal = speedAbort ? speedAbort.signal : undefined;
+
+    resetSpeedUI();
+    speedActionBtn.textContent = '停止测速';
+    speedRouteBadge.textContent = '探测线路…';
+    speedStatusText.textContent = '正在测量连接延迟与线路节点…';
+    speedProgress.style.width = '6%';
+
+    var viaCf = false;
+    var cfPop = '';
+    var rtts = [];
+
+    function runPingStep(step){
+      if(myRun !== speedRunId) return Promise.reject(new Error('__aborted__'));
+      var t0 = performance.now();
+      return fetch('/api/speedtest/ping?t=' + Date.now() + '_' + step, { cache:'no-store', signal:signal }).then(function(resp){
+        if(!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      }).then(function(data){
+        if(!data || data.ok !== true) throw new Error('测速接口返回格式异常');
+        var rtt = performance.now() - t0;
+        if(step === 0){
+          viaCf = !!data.viaCf;
+          cfPop = String(data.cfPop || '');
+          if(viaCf){
+            var city = cfPop && cfPopNames[cfPop] ? (' ' + cfPopNames[cfPop]) : '';
+            speedRouteBadge.textContent = cfPop ? ('CF · ' + cfPop + city) : 'CF 反代';
+          } else {
+            speedRouteBadge.textContent = mode === 'internal' ? '内网直连' : '直连';
+          }
+        } else {
+          rtts.push(rtt);
+        }
+        speedProgress.style.width = (8 + step * 3) + '%';
+        if(step < 4) return runPingStep(step + 1);
+      });
+    }
+
+    runPingStep(0).then(function(){
+      if(myRun !== speedRunId) return;
+      var avgPing = rtts.reduce(function(a,b){ return a + b; }, 0) / Math.max(1, rtts.length);
+      var jitterSum = 0;
+      for(var i=1;i<rtts.length;i++) jitterSum += Math.abs(rtts[i] - rtts[i-1]);
+      var jitter = rtts.length > 1 ? (jitterSum / (rtts.length - 1)) : 0;
+      speedPingVal.textContent = Math.round(avgPing) + ' ms';
+      speedJitterVal.textContent = '抖动 ±' + Math.round(jitter) + ' ms';
+
+      var DURATION_MS = 6000;
+      var WINDOW_MS = 650;
+      var MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+      var CONCURRENCY = 3;
+
+      var downStart = performance.now();
+      var totalBytes = 0;
+      var peakBps = 0;
+      var history = [{ t:downStart, b:0 }];
+      var chartPoints = [];
+      var lastChartAt = downStart;
+      var workerErrors = 0;
+      var finished = false;
+      var routeLabel = speedRouteBadge.textContent;
+
+      speedStatusText.textContent = '正在测速（自适应多线程峰值下行）…';
+
+      function nextAdaptiveChunkBytes(){
+        if(totalBytes < 1024 * 1024) return 512 * 1024;
+        var elapsed = Math.max(0.1, (performance.now() - downStart) / 1000);
+        var bps = Math.max(peakBps, totalBytes / elapsed);
+        var mbs = bps / (1024 * 1024);
+        if(mbs >= 16) return 8 * 1024 * 1024;
+        if(mbs >= 6) return 4 * 1024 * 1024;
+        if(mbs >= 2) return 2 * 1024 * 1024;
+        return 1 * 1024 * 1024;
+      }
+
+      function sampleWindowSpeed(now){
+        var cutoff = now - WINDOW_MS;
+        var base = history[0];
+        for(var j = history.length - 1; j >= 0; j--){
+          if(history[j].t <= cutoff){ base = history[j]; break; }
+        }
+        var dt = (now - base.t) / 1000;
+        if(dt <= 0.04) return 0;
+        return Math.max(0, (totalBytes - base.b) / dt);
+      }
+
+      function updateLiveUI(isFinal){
+        var now = performance.now();
+        var elapsedMs = Math.max(1, now - downStart);
+        var elapsedSec = elapsedMs / 1000;
+        var avgBps = totalBytes / elapsedSec;
+        var instBps = sampleWindowSpeed(now);
+        if(elapsedMs >= 350 && instBps > peakBps) peakBps = instBps;
+        if(isFinal && avgBps > peakBps) peakBps = avgBps;
+
+        if(!isFinal || !chartPoints.length){
+          chartPoints.push(instBps > 0 ? instBps : avgBps);
+          if(chartPoints.length > 56) chartPoints.shift();
+          lastChartAt = now;
+        }
+        var displayPeak = peakBps > 0 ? peakBps : (instBps > 0 ? instBps : avgBps);
+        var peakFmt = formatSpeedPair(displayPeak);
+        var avgFmt = formatSpeedPair(avgBps);
+        var liveFmt = formatSpeedPair(instBps);
+
+        speedPeakVal.textContent = peakFmt.val;
+        speedPeakUnit.textContent = peakFmt.unit;
+        speedPeakMbps.textContent = peakFmt.mbps;
+        speedAvgVal.textContent = avgFmt.text;
+        speedAvgMbps.textContent = avgFmt.mbps;
+        speedBytesVal.textContent = formatBytesHuman(totalBytes);
+        speedDurationVal.textContent = Math.min(DURATION_MS / 1000, elapsedSec).toFixed(1) + ' 秒';
+        speedLiveVal.textContent = isFinal ? '' : ('实时 ' + liveFmt.text);
+
+        var pct = isFinal ? 100 : Math.min(99, 20 + (elapsedMs / DURATION_MS) * 80);
+        speedProgress.style.width = pct.toFixed(1) + '%';
+        renderSpeedChart(chartPoints, displayPeak);
+      }
+
+      function finishDownload(){
+        if(finished || myRun !== speedRunId) return;
+        finished = true;
+        clearInterval(speedSampleTimer);
+        speedSampleTimer = null;
+        if(speedAbort){ try { speedAbort.abort(); } catch(ignore){} speedAbort = null; }
+        speedRunning = false;
+        speedActionBtn.textContent = '重新测速';
+        if(totalBytes === 0){
+          speedErr.textContent = '未收到下行测速数据，请检查网络或 CF 代理配置';
+          speedStatusText.textContent = '测速失败';
+          return;
+        }
+        updateLiveUI(true);
+        speedStatusText.textContent = speedVerdict(peakBps, viaCf);
+        var nowDate = new Date();
+        var stamp = String(nowDate.getMonth() + 1).padStart(2, '0') + '-' + String(nowDate.getDate()).padStart(2, '0') + ' ' +
+          String(nowDate.getHours()).padStart(2, '0') + ':' + String(nowDate.getMinutes()).padStart(2, '0');
+        saveSpeedHistory({
+          time: stamp,
+          route: routeLabel,
+          peak: formatSpeedPair(peakBps).text,
+          ping: Math.round(avgPing) + ' ms'
+        });
+      }
+
+      speedSampleTimer = setInterval(function(){
+        if(myRun !== speedRunId){ clearInterval(speedSampleTimer); return; }
+        var elapsed = performance.now() - downStart;
+        if(elapsed >= DURATION_MS || totalBytes >= MAX_TOTAL_BYTES){
+          finishDownload();
+          return;
+        }
+        updateLiveUI(false);
+      }, 150);
+
+      function recordBytes(n){
+        if(n <= 0 || finished || myRun !== speedRunId) return;
+        totalBytes += n;
+        var now = performance.now();
+        history.push({ t:now, b:totalBytes });
+        if(history.length > 260) history.splice(0, history.length - 160);
+        if(now - lastChartAt >= 75){
+          updateLiveUI(false);
+        }
+        if(now - downStart >= DURATION_MS || totalBytes >= MAX_TOTAL_BYTES){
+          finishDownload();
+        }
+      }
+
+      function streamWorker(workerIdx){
+        function pullChunk(){
+          if(finished || myRun !== speedRunId) return Promise.resolve();
+          if(performance.now() - downStart >= DURATION_MS || totalBytes >= MAX_TOTAL_BYTES) return Promise.resolve();
+          var chunkBytes = nextAdaptiveChunkBytes();
+          var nonce = Date.now() + '_' + workerIdx + '_' + Math.random().toString(36).slice(2, 7);
+          return fetch('/api/speedtest/down?bytes=' + chunkBytes + '&r=' + nonce, { cache:'no-store', signal:signal }).then(function(resp){
+            if(!resp.ok) throw new Error('HTTP ' + resp.status);
+            if(resp.body && resp.body.getReader){
+              var reader = resp.body.getReader();
+              function readNext(){
+                if(finished || myRun !== speedRunId){
+                  try { reader.cancel(); } catch(ignore){}
+                  return Promise.resolve();
+                }
+                return reader.read().then(function(chunk){
+                  if(chunk.done) return;
+                  if(chunk.value && chunk.value.byteLength) recordBytes(chunk.value.byteLength);
+                  return readNext();
+                });
+              }
+              return readNext();
+            }
+            return resp.arrayBuffer().then(function(buf){ recordBytes(buf.byteLength); });
+          }).then(function(){
+            return pullChunk();
+          }).catch(function(err){
+            if(finished || myRun !== speedRunId || (err && err.name === 'AbortError')) return;
+            workerErrors++;
+          });
+        }
+        return pullChunk();
+      }
+
+      var workers = [];
+      for(var w = 0; w < CONCURRENCY; w++) workers.push(streamWorker(w));
+      Promise.all(workers).then(function(){
+        if(!finished && myRun === speedRunId){
+          if(totalBytes === 0 && workerErrors > 0){
+            speedErr.textContent = '测速请求被中断或返回错误，请稍后重试';
+          }
+          finishDownload();
+        }
+      });
+    }).catch(function(err){
+      if(myRun !== speedRunId || (err && (err.name === 'AbortError' || err.message === '__aborted__'))) return;
+      speedRunning = false;
+      speedAbort = null;
+      speedActionBtn.textContent = '重新测速';
+      speedRouteBadge.textContent = '不可用';
+      speedStatusText.textContent = '测速失败';
+      speedProgress.style.width = '0%';
+      speedErr.textContent = '无法连接测速接口（' + (err && err.message ? err.message : '网络异常') + '），请确认已运行新版 Silnav 容器';
+    });
+  }
+
+  document.getElementById('speedTestToggle').addEventListener('click', function(){ openSpeedModal(true); });
+  document.getElementById('menuSpeedTest').addEventListener('click', function(){ openSpeedModal(true); });
+  document.getElementById('speedClose').addEventListener('click', closeSpeedModal);
+  speedActionBtn.addEventListener('click', startSpeedTest);
+  bindBackdropClose(speedModal, closeSpeedModal);
 
   // ---------- 内外网手动切换 ----------
   var netToggle = document.getElementById('netToggle');
