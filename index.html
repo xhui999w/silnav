@@ -709,6 +709,42 @@
   .speed-history-route{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text);}
   .speed-history-peak{font-weight:600;color:var(--text);white-space:nowrap;}
   .speed-history-ping{white-space:nowrap;}
+
+  /* 历史备份恢复弹窗与操作提示 */
+  .backup-box{width:420px;max-width:100%;}
+  .backup-tip{font-size:12px;color:var(--muted);margin-bottom:10px;}
+  .backup-list{
+    display:flex;flex-direction:column;gap:8px;
+    max-height:52vh;overflow-y:auto;padding-right:2px;
+  }
+  .backup-item{
+    display:flex;align-items:center;justify-content:space-between;
+    gap:10px;padding:10px 12px;border:1px solid var(--border);
+    border-radius:10px;background:rgba(128,128,128,.04);
+  }
+  .backup-meta{min-width:0;display:flex;flex-direction:column;gap:2px;}
+  .backup-time{
+    font-size:13px;font-weight:500;color:var(--text);
+    font-variant-numeric:tabular-nums;
+  }
+  .backup-sub{
+    font-size:12px;color:var(--muted);white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis;
+  }
+  .backup-item .btn-ghost{padding:5px 12px;font-size:12px;flex-shrink:0;}
+  .backup-empty{
+    padding:20px 8px;text-align:center;font-size:13px;color:var(--muted);
+  }
+  .toast.has-action{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  }
+  .toast-btn{
+    border:1px solid rgba(255,255,255,.35);
+    background:rgba(255,255,255,.14);color:#ffffff;
+    padding:3px 10px;border-radius:7px;cursor:pointer;
+    font-size:12px;white-space:nowrap;
+  }
+  .toast-btn:hover{background:rgba(255,255,255,.24);}
 </style>
 </head>
 <body>
@@ -817,7 +853,7 @@
   <button type="button" class="manage-item" id="importConfig">导入配置</button>
   <button type="button" class="manage-item" id="exportConfig">导出配置</button>
   <button type="button" class="manage-item" id="repairIcons">修复缺失图标</button>
-  <button type="button" class="manage-item" id="restoreBackup">恢复上一版本</button>
+  <button type="button" class="manage-item" id="restoreBackup">恢复历史备份</button>
   <div class="manage-sep"></div>
   <button type="button" class="manage-item danger" id="resetLocal">恢复默认配置</button>
 </div>
@@ -962,6 +998,22 @@
       <button type="submit" class="btn-primary" id="tokenSave">确认并保存</button>
     </div>
   </form>
+</div>
+
+<!-- 历史备份恢复弹窗 -->
+<div class="modal hidden" id="backupModal" role="dialog"
+  aria-modal="true" aria-labelledby="backupModalTitle">
+  <div class="modal-box backup-box">
+    <div class="modal-title" id="backupModalTitle">恢复历史备份</div>
+    <div class="backup-tip">
+      最多保留最近 10 个版本，恢复前会自动备份当前数据
+    </div>
+    <div class="backup-list" id="backupList"></div>
+    <div class="err" id="backupErr"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn-ghost" id="backupClose">关闭</button>
+    </div>
+  </div>
 </div>
 
 <input type="file" id="configFile" accept="application/json,.json" hidden />
@@ -1243,10 +1295,42 @@
     return 'external';
   }
   var mode = detect();
+  var backendMode = location.protocol === 'file:' ? 'static' : 'unknown';
   var remoteOrder = {version:1, modes:{}};
-  var orderAuthRequired = true;
+  var orderAuthRequired = false;
   var suppressChipClickUntil = 0;
   var isDraggingChip = false;
+
+  function isStaticApiResponse(response){
+    if(response.status === 404 || response.status === 405 ||
+      response.status === 501){
+      return true;
+    }
+    var ct = (response.headers.get('Content-Type') || '').toLowerCase();
+    return response.ok && ct.indexOf('application/json') < 0;
+  }
+  function enterStaticMode(){
+    backendMode = 'static';
+    orderAuthRequired = false;
+    stateAuthRequired = false;
+  }
+  function validOrderData(data){
+    return isPlainObject(data) && data.version === 1 &&
+      isPlainObject(data.modes);
+  }
+  function loadLocalOrder(){
+    var saved = safeRead(STORAGE_KEYS.localOrder, null, function(v){
+      return v == null || validOrderData(v);
+    });
+    if(saved) remoteOrder = saved;
+  }
+  function cacheRemoteOrder(){
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.localOrder, JSON.stringify(remoteOrder)
+      );
+    } catch(ignore){}
+  }
 
   function stableOrderKey(parts){
     return parts.map(function(value){ return String(value == null ? '' : value).replace(/\|/g, '%7C'); }).join('|');
@@ -1266,13 +1350,37 @@
     }).map(function(entry){ return entry.link; });
   }
   function loadRemoteOrder(){
+    if(backendMode === 'static'){
+      loadLocalOrder();
+      render();
+      return;
+    }
     fetch('/api/order', {cache:'no-store'}).then(function(response){
+      if(isStaticApiResponse(response)){
+        enterStaticMode();
+        loadLocalOrder();
+        render();
+        return null;
+      }
       if(!response.ok) throw new Error('HTTP ' + response.status);
-      orderAuthRequired = response.headers.get('X-Silnav-Auth-Required') !== 'false';
+      backendMode = 'server';
+      var hdr = response.headers.get('X-Silnav-Auth-Required');
+      orderAuthRequired = hdr === 'true';
       return response.json();
     }).then(function(data){
-      if(data && data.version === 1 && data.modes){ remoteOrder = data; render(); }
-    }).catch(function(){ showToast('无法读取 NAS 排序，暂按默认顺序显示', 'error'); });
+      if(!data) return;
+      if(validOrderData(data)){
+        remoteOrder = data;
+        cacheRemoteOrder();
+        render();
+      }
+    }).catch(function(){
+      loadLocalOrder();
+      if(backendMode !== 'static'){
+        showToast('无法读取 NAS 排序，暂按本机顺序显示', 'error');
+      }
+      render();
+    });
   }
   function saveRemoteOrders(updates, silent){
     remoteOrder.modes = remoteOrder.modes || {};
@@ -1288,10 +1396,20 @@
         remoteOrder.modes.external[catName] = keys;
       }
     });
+    cacheRemoteOrder();
+    if(backendMode === 'static'){
+      if(!silent) showToast('排序已保存在本机');
+      return;
+    }
     if(!orderAuthRequired){ persistRemoteOrder('', silent); return; }
     var token = safeGetText('silnav_admin_token');
     if(!token){
-      requestAdminToken(function(value){ persistRemoteOrder(value, silent); });
+      requestAdminToken(
+        function(value){ persistRemoteOrder(value, silent); },
+        function(){
+          if(!silent) showToast('未输入管理令牌，排序仅保存在本机', 'error');
+        }
+      );
       return;
     }
     persistRemoteOrder(token, silent);
@@ -1301,10 +1419,12 @@
     updates[catName] = keys;
     saveRemoteOrders(updates, silent);
   }
-  function persistRemoteOrder(token, silent){
+  function persistRemoteOrder(token, silent, retried){
+    var hdrs = {'Content-Type':'application/json'};
+    if(token) hdrs['Authorization'] = 'Bearer ' + token;
     fetch('/api/order', {
       method:'PUT',
-      headers:{'Content-Type':'application/json', 'Authorization':'Bearer ' + token},
+      headers:hdrs,
       body:JSON.stringify(remoteOrder)
     }).then(function(response){
       if(response.ok) return response.json();
@@ -1312,34 +1432,67 @@
         var error = new Error(body.error || ('HTTP ' + response.status)); error.status = response.status; throw error;
       });
     }).then(function(){ if(!silent) showToast('排序已保存到 NAS'); }).catch(function(error){
-      if(error.status === 401) safeRemove('silnav_admin_token');
+      if(error.status === 401){
+        orderAuthRequired = true;
+        safeRemove('silnav_admin_token');
+        if(!retried){
+          requestAdminToken(
+            function(val){ persistRemoteOrder(val, silent, true); },
+            function(){
+              if(!silent){
+                showToast('未输入管理令牌，排序仅保存在本机', 'error');
+              }
+            }
+          );
+          return;
+        }
+      }
       showToast('排序保存失败：' + error.message, 'error');
     });
   }
   var pendingTokenCallback = null;
-  function requestAdminToken(callback){
+  var pendingTokenCancel = null;
+  function requestAdminToken(callback, onCancel){
     pendingTokenCallback = callback;
+    pendingTokenCancel = onCancel || null;
     document.getElementById('tokenErr').textContent = '';
     document.getElementById('adminTokenInput').value = '';
     document.getElementById('tokenModal').classList.remove('hidden');
     setTimeout(function(){ document.getElementById('adminTokenInput').focus(); }, 0);
   }
-  function closeTokenModal(){
-    document.getElementById('tokenModal').classList.add('hidden'); pendingTokenCallback = null;
+  function closeTokenModal(fromSubmit){
+    var cancel = pendingTokenCancel;
+    pendingTokenCallback = null;
+    pendingTokenCancel = null;
+    document.getElementById('tokenModal').classList.add('hidden');
+    if(!fromSubmit && typeof cancel === 'function') cancel();
   }
-  document.getElementById('tokenCancel').addEventListener('click', closeTokenModal);
+  function withAdminToken(action, onCancel){
+    if(backendMode === 'static' || !stateAuthRequired){
+      action('');
+      return;
+    }
+    var token = safeGetText('silnav_admin_token');
+    if(token){ action(token); return; }
+    requestAdminToken(action, onCancel);
+  }
+  document.getElementById('tokenCancel').addEventListener('click', function(){
+    closeTokenModal(false);
+  });
   document.getElementById('tokenForm').addEventListener('submit', function(e){
     e.preventDefault();
     var token = document.getElementById('adminTokenInput').value.trim();
     if(!token){ document.getElementById('tokenErr').textContent = '请输入管理令牌'; return; }
-    var callback = pendingTokenCallback; closeTokenModal(); safeSetText('silnav_admin_token', token);
+    var callback = pendingTokenCallback;
+    closeTokenModal(true);
+    safeSetText('silnav_admin_token', token);
     if(callback) callback(token);
   });
 
   function isIpOrLocal(host){
     return host === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
   }
-  function fetchFaviconUrl(url, onSuccess, onFail){
+  function fetchFaviconUrl(url, onSuccess, onFail, opts){
     var host;
     try { host = new URL(url).hostname; } catch(e){ onFail(); return; }
     if(!host || isIpOrLocal(host)){ onFail(); return; }
@@ -1352,17 +1505,51 @@
       'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=64'
     ];
     var i = 0;
+    var headers = {};
+    var token = (opts && opts.token) || safeGetText('silnav_admin_token');
+    if(token) headers['Authorization'] = 'Bearer ' + token;
+    function probeStatic(){
+      if(i >= sources.length){ onFail(); return; }
+      var source = sources[i++];
+      var img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.onload = function(){
+        if(img.naturalWidth > 0) onSuccess(source);
+        else probeStatic();
+      };
+      img.onerror = probeStatic;
+      img.src = source;
+    }
     function next(){
       if(i >= sources.length){ onFail(); return; }
       var source = sources[i++];
-      fetch('/api/icon?url=' + encodeURIComponent(source), {cache:'no-store'}).then(function(response){
-        if(!response.ok) throw new Error('HTTP ' + response.status);
-        return response.blob();
+      var api = '/api/icon?url=' + encodeURIComponent(source);
+      fetch(api, {cache:'no-store', headers:headers}).then(function(resp){
+        if(resp.status === 401){
+          stateAuthRequired = true;
+          safeRemove('silnav_admin_token');
+          onFail({authRequired:true});
+          return null;
+        }
+        if(resp.status === 403){
+          onFail({forbidden:true});
+          return null;
+        }
+        if(isStaticApiResponse(resp)){
+          enterStaticMode();
+          i = 0;
+          probeStatic();
+          return null;
+        }
+        if(!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.blob();
       }).then(function(blob){
+        if(!blob) return;
         compressIconFile(blob, onSuccess, next);
       }).catch(next);
     }
-    next();
+    if(backendMode === 'static') probeStatic();
+    else next();
   }
 
   // ---------- 本地数据：版本、校验与异常保护 ----------
@@ -1375,17 +1562,38 @@
     theme: 'nav_theme',
     activeCat: 'nav_active_cat',
     speedHistory: 'nav_speed_history',
+    localOrder: 'nav_order',
     remoteMigrated: 'nav_remote_migrated_v1'
   };
   var storageWarningShown = false;
   var toastTimer = null;
-  function showToast(message, type){
+  function showToast(message, type, action){
     var el = document.getElementById('toast');
     if(!el) return;
     clearTimeout(toastTimer);
-    el.textContent = message;
-    el.className = 'toast' + (type === 'error' ? ' error' : '');
-    toastTimer = setTimeout(function(){ el.className = 'toast hidden'; }, 2600);
+    el.innerHTML = '';
+    var txt = document.createElement('span');
+    txt.textContent = message;
+    el.appendChild(txt);
+    var cls = 'toast' + (type === 'error' ? ' error' : '');
+    if(action && action.label && typeof action.onClick === 'function'){
+      cls += ' has-action';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-btn';
+      btn.textContent = action.label;
+      btn.addEventListener('click', function(){
+        clearTimeout(toastTimer);
+        el.className = 'toast hidden';
+        action.onClick();
+      });
+      el.appendChild(btn);
+    }
+    el.className = cls;
+    var wait = (action && action.duration) ? action.duration : 2600;
+    toastTimer = setTimeout(function(){
+      el.className = 'toast hidden';
+    }, wait);
   }
   function isPlainObject(value){ return value !== null && typeof value === 'object' && !Array.isArray(value); }
   function validUserLinks(value){
@@ -1442,8 +1650,13 @@
   initDataVersion();
 
   var sharedState = null;
-  var stateAuthRequired = true;
+  var stateAuthRequired = false;
   var stateSaveTimer = null;
+  var stateSaveInFlight = false;
+  var stateSaveQueued = false;
+  var stateSaveQueuedMigration = false;
+  var stateConflictBlocked = false;
+  var stateTokenPromptOpen = false;
   function localState(){
     return {
       version:DATA_VERSION,
@@ -1482,58 +1695,172 @@
     safeWrite(STORAGE_KEYS.overrides, sharedState.overrides);
     safeWrite(STORAGE_KEYS.hidden, sharedState.hidden);
   }
-  function persistSharedState(token, migration){
+  function validStateData(data){
+    return isPlainObject(data) && data.version === DATA_VERSION &&
+      validUserLinks(data.userLinks) && validOverrides(data.overrides) &&
+      validHidden(data.hidden);
+  }
+  function reloadRemoteAfterConflict(){
+    stateConflictBlocked = false;
+    stateSaveQueued = false;
+    stateSaveQueuedMigration = false;
+    loadRemoteOrder();
+    loadRemoteState().then(function(ok){
+      if(ok) showToast('已同步 NAS 最新数据，可继续编辑');
+    });
+  }
+  function showStateConflictToast(){
+    showToast(
+      '其他设备已更新数据，请同步后再保存',
+      'error',
+      {
+        label: '同步最新数据',
+        duration: 12000,
+        onClick: reloadRemoteAfterConflict
+      }
+    );
+  }
+  function flushSharedStateSave(retriedAuth){
+    if(backendMode === 'static') return;
+    if(stateConflictBlocked){
+      showStateConflictToast();
+      return;
+    }
+    if(stateSaveInFlight || !stateSaveQueued) return;
+    var token = '';
+    if(stateAuthRequired){
+      token = safeGetText('silnav_admin_token') || '';
+      if(!token){
+        if(stateTokenPromptOpen) return;
+        stateTokenPromptOpen = true;
+        requestAdminToken(
+          function(){
+            stateTokenPromptOpen = false;
+            flushSharedStateSave(true);
+          },
+          function(){
+            stateTokenPromptOpen = false;
+            stateSaveQueued = false;
+            stateSaveQueuedMigration = false;
+            showToast('未输入管理令牌，修改仅保存在本机', 'error');
+          }
+        );
+        return;
+      }
+    }
+    stateSaveInFlight = true;
+    stateSaveQueued = false;
+    var migration = stateSaveQueuedMigration;
+    stateSaveQueuedMigration = false;
+    var reqHeaders = {'Content-Type':'application/json'};
+    if(token) reqHeaders['Authorization'] = 'Bearer ' + token;
     fetch('/api/state', {
       method:'PUT',
-      headers:{'Content-Type':'application/json', 'Authorization':'Bearer ' + (token || '')},
+      headers:reqHeaders,
       body:JSON.stringify(sharedState)
     }).then(function(response){
+      if(isStaticApiResponse(response)){
+        enterStaticMode();
+        return null;
+      }
       if(response.ok) return response.json();
-      return response.json().catch(function(){ return {}; }).then(function(body){
-        var error = new Error(body.error || ('HTTP ' + response.status)); error.status = response.status; throw error;
+      return response.json().catch(function(){ return {}; }).then(function(b){
+        var err = new Error(b.error || ('HTTP ' + response.status));
+        err.status = response.status;
+        throw err;
       });
     }).then(function(saved){
-      if(saved && typeof saved.revision === 'number') sharedState.revision = saved.revision;
+      stateSaveInFlight = false;
+      if(!saved) return;
+      if(typeof saved.revision === 'number'){
+        sharedState.revision = saved.revision;
+      }
       if(migration){
         safeSetText(STORAGE_KEYS.remoteMigrated, '1');
         showToast('本机原有网址和图标已迁移到 NAS');
       }
+      if(stateSaveQueued) flushSharedStateSave(false);
     }).catch(function(error){
-      if(error.status === 401) safeRemove('silnav_admin_token');
-      if(error.status === 409){ showToast('其他设备刚刚更新了数据，请刷新页面后重试', 'error'); return; }
+      stateSaveInFlight = false;
+      if(error.status === 401){
+        stateAuthRequired = true;
+        safeRemove('silnav_admin_token');
+        if(!retriedAuth){
+          stateSaveQueued = true;
+          if(migration) stateSaveQueuedMigration = true;
+          flushSharedStateSave(true);
+          return;
+        }
+        showToast('管理令牌不正确，修改未同步到 NAS', 'error');
+        return;
+      }
+      if(error.status === 409){
+        stateConflictBlocked = true;
+        stateSaveQueued = false;
+        stateSaveQueuedMigration = false;
+        showStateConflictToast();
+        return;
+      }
       showToast('NAS 数据保存失败：' + error.message, 'error');
     });
   }
   function saveSharedState(migration){
+    if(backendMode === 'static') return;
+    if(stateConflictBlocked){
+      showStateConflictToast();
+      return;
+    }
+    stateSaveQueued = true;
+    if(migration) stateSaveQueuedMigration = true;
     clearTimeout(stateSaveTimer);
+    if(stateSaveInFlight) return;
     stateSaveTimer = setTimeout(function(){
-      if(!stateAuthRequired){ persistSharedState('', migration); return; }
-      var token = safeGetText('silnav_admin_token');
-      if(token){ persistSharedState(token, migration); return; }
-      requestAdminToken(function(value){ persistSharedState(value, migration); });
+      flushSharedStateSave(false);
     }, migration ? 0 : 120);
   }
   function loadRemoteState(){
     var existing = localState();
+    if(backendMode === 'static'){
+      sharedState = existing;
+      render();
+      return Promise.resolve(false);
+    }
     return fetch('/api/state', {cache:'no-store'}).then(function(response){
+      if(isStaticApiResponse(response)){
+        enterStaticMode();
+        sharedState = existing;
+        loadLocalOrder();
+        render();
+        return null;
+      }
       if(!response.ok) throw new Error('HTTP ' + response.status);
-      stateAuthRequired = response.headers.get('X-Silnav-Auth-Required') !== 'false';
+      backendMode = 'server';
+      var hdr = response.headers.get('X-Silnav-Auth-Required');
+      stateAuthRequired = hdr === 'true';
       return response.json();
     }).then(function(data){
-      if(!data || data.version !== DATA_VERSION || !validUserLinks(data.userLinks) || !validOverrides(data.overrides) || !validHidden(data.hidden)){
-        throw new Error('数据格式错误');
-      }
-      var remoteIsInitialized = Number(data.revision) > 0 || !!stateHasChanges(data);
-      var shouldMigrateLegacyLocal = !remoteIsInitialized && !safeGetText(STORAGE_KEYS.remoteMigrated) && !!stateHasChanges(existing);
-      sharedState = shouldMigrateLegacyLocal ? mergeStates(data, existing) : data;
+      if(!data) return false;
+      if(!validStateData(data)) throw new Error('数据格式错误');
+      var remoteInit = Number(data.revision) > 0 || !!stateHasChanges(data);
+      var migrated = safeGetText(STORAGE_KEYS.remoteMigrated);
+      var shouldMigrate = !remoteInit && !migrated &&
+        !!stateHasChanges(existing);
+      sharedState = shouldMigrate ? mergeStates(data, existing) : data;
       cacheSharedState();
-      if(shouldMigrateLegacyLocal) saveSharedState(true);
+      if(shouldMigrate) saveSharedState(true);
       else safeSetText(STORAGE_KEYS.remoteMigrated, '1');
       render();
+      return true;
     }).catch(function(error){
       sharedState = existing;
-      showToast('无法读取 NAS 网址数据，暂用本机数据：' + error.message, 'error');
+      if(backendMode !== 'static'){
+        showToast(
+          '无法读取 NAS 网址数据，暂用本机数据：' + error.message,
+          'error'
+        );
+      }
       render();
+      return false;
     });
   }
   function ensureSharedState(){ if(!sharedState) sharedState = localState(); return sharedState; }
@@ -1691,6 +2018,56 @@
   // ---------- 网址图标卡片 ----------
   function normalizeIconText(value){ return Array.from(String(value || '').trim()).slice(0,2).join(''); }
 
+
+  function parseApiIconTarget(src){
+    if(typeof src !== 'string') return null;
+    try {
+      var u = new URL(src, location.href);
+      if(u.origin === location.origin && u.pathname === '/api/icon'){
+        return u.searchParams.get('url') || '';
+      }
+    } catch(e){}
+    return null;
+  }
+  function isImgOrApiIcon(src){
+    return isImgUrl(src) || parseApiIconTarget(src) !== null;
+  }
+  function attachTileImg(imgEl, src, onLoaded, onFail){
+    var rawTarget = parseApiIconTarget(src);
+    var objectUrl = '';
+    function revoke(){
+      if(objectUrl){ URL.revokeObjectURL(objectUrl); objectUrl = ''; }
+    }
+    imgEl.onload = function(){ revoke(); onLoaded(); };
+    imgEl.onerror = function(){ revoke(); onFail(); };
+    function useDirect(url){
+      imgEl.src = url;
+      if(imgEl.complete && imgEl.naturalWidth > 0){ revoke(); onLoaded(); }
+    }
+    if(rawTarget === null){ useDirect(src); return; }
+    var fallback = safeUrl(rawTarget);
+    if(backendMode === 'static'){
+      if(fallback) useDirect(fallback); else onFail();
+      return;
+    }
+    var token = safeGetText('silnav_admin_token');
+    if(stateAuthRequired && !token){
+      if(fallback) useDirect(fallback); else onFail();
+      return;
+    }
+    var hdrs = {};
+    if(token) hdrs['Authorization'] = 'Bearer ' + token;
+    fetch(src, {headers:hdrs}).then(function(resp){
+      if(!resp.ok) throw new Error('HTTP ' + resp.status);
+      return resp.blob();
+    }).then(function(blob){
+      objectUrl = URL.createObjectURL(blob);
+      imgEl.src = objectUrl;
+    }).catch(function(){
+      if(fallback) useDirect(fallback); else onFail();
+    });
+  }
+
   function createChip(item){
     var a = document.createElement('a');
     var safeHref = safeUrl(item.url);
@@ -1725,23 +2102,24 @@
     txtIcon.style.background = tileGradientFor(item.name || item.url || initial);
 
     visual.appendChild(txtIcon);
-    if (!customText && isImgUrl(item.icon)) {
+    if (!customText && isImgOrApiIcon(item.icon)) {
       var cimg = document.createElement('img');
       cimg.alt = '';
       cimg.loading = 'lazy';
       cimg.decoding = 'async';
-      function revealImg(){
-        visual.classList.add('has-img');
-        cimg.classList.add('loaded');
-      }
-      cimg.onload = revealImg;
-      cimg.onerror = function(){
-        cimg.remove();
-        visual.classList.remove('has-img');
-      };
-      cimg.src = item.icon;
       visual.appendChild(cimg);
-      if(cimg.complete && cimg.naturalWidth > 0) revealImg();
+      attachTileImg(
+        cimg,
+        item.icon,
+        function(){
+          visual.classList.add('has-img');
+          cimg.classList.add('loaded');
+        },
+        function(){
+          cimg.remove();
+          visual.classList.remove('has-img');
+        }
+      );
     }
 
     var label = document.createElement('span');
@@ -2015,17 +2393,24 @@
       mtxt.textContent = initial;
       mtxt.style.background = tileGradientFor(it.name || it.url || initial);
       mini.appendChild(mtxt);
-      if(!customText && isImgUrl(it.icon)){
+      if(!customText && isImgOrApiIcon(it.icon)){
         var mimg = document.createElement('img');
         mimg.alt = '';
         mimg.loading = 'lazy';
         mimg.decoding = 'async';
-        function showMini(){ mini.classList.add('has-img'); mimg.classList.add('loaded'); }
-        mimg.onload = showMini;
-        mimg.onerror = function(){ mimg.remove(); mini.classList.remove('has-img'); };
-        mimg.src = it.icon;
         mini.appendChild(mimg);
-        if(mimg.complete && mimg.naturalWidth > 0) showMini();
+        attachTileImg(
+          mimg,
+          it.icon,
+          function(){
+            mini.classList.add('has-img');
+            mimg.classList.add('loaded');
+          },
+          function(){
+            mimg.remove();
+            mini.classList.remove('has-img');
+          }
+        );
       }
       visual.appendChild(mini);
     });
@@ -2905,7 +3290,10 @@
     if(!allLinksCount){
       var welcome = document.createElement('div');
       welcome.className = 'empty-state';
-      welcome.innerHTML = '<p>「' + activeCat + '」还没有网址，点击上方「添加图标」即可新增。</p>';
+      var wp = document.createElement('p');
+      wp.textContent = '「' + activeCat +
+        '」还没有网址，点击上方「添加图标」即可新增。';
+      welcome.appendChild(wp);
       mainEl.appendChild(welcome);
     }
 
@@ -2943,6 +3331,7 @@
     return !modal.classList.contains('hidden') ||
       !folderModal.classList.contains('hidden') ||
       !speedModal.classList.contains('hidden') ||
+      (backupModal && !backupModal.classList.contains('hidden')) ||
       !document.getElementById('tokenModal').classList.contains('hidden') ||
       !manageMenu.classList.contains('hidden') ||
       !chipMenu.classList.contains('hidden') ||
@@ -3185,8 +3574,8 @@
       var img = document.createElement('img');
       img.className = 'modal-icon-preview-img';
       img.alt = '图标预览';
-      img.src = iconDraft;
       pvWrap.appendChild(img);
+      attachTileImg(img, iconDraft, function(){}, function(){});
       pvWrap.style.display = 'inline-flex';
     } else {
       textPv.style.display = 'none';
@@ -3204,19 +3593,37 @@
     var host;
     try { host = new URL(raw).hostname; } catch(e){ mErr.textContent = '网址无效'; return; }
     if(isIpOrLocal(host)){ mErr.textContent = '本地或内网地址无法在线获取图标'; return; }
-    mErr.textContent = '';
-    button.disabled = true;
-    button.textContent = '获取中…';
-    fetchFaviconUrl(raw, function(source){
-      setIconDraft(source);
-      button.disabled = false;
-      button.textContent = '一键获取图标';
-      showToast('图标获取成功，保存后生效');
-    }, function(){
-      button.disabled = false;
-      button.textContent = '一键获取图标';
-      mErr.textContent = '未找到可用图标，可填写图片网址或上传本地图片';
-    });
+    function runFetch(token, retried){
+      mErr.textContent = '';
+      button.disabled = true;
+      button.textContent = '获取中…';
+      fetchFaviconUrl(raw, function(source){
+        setIconDraft(source);
+        button.disabled = false;
+        button.textContent = '一键获取图标';
+        showToast('图标获取成功，保存后生效');
+      }, function(info){
+        button.disabled = false;
+        button.textContent = '一键获取图标';
+        if(info && info.authRequired && !retried){
+          requestAdminToken(
+            function(val){ runFetch(val, true); },
+            function(){ mErr.textContent = '需要管理令牌才能获取图标'; }
+          );
+          return;
+        }
+        if(info && info.forbidden){
+          mErr.textContent = '仅允许本站同源请求图标';
+          return;
+        }
+        mErr.textContent =
+          '未找到可用图标，可填写图片网址或上传本地图片';
+      }, {token:token});
+    }
+    withAdminToken(
+      function(token){ runFetch(token, false); },
+      function(){ mErr.textContent = '需要管理令牌才能获取图标'; }
+    );
   });
 
   document.getElementById('mSave').addEventListener('click', function(){
@@ -3409,43 +3816,276 @@
     }
   }
 
+  var backupModal = document.getElementById('backupModal');
+  var backupListEl = document.getElementById('backupList');
+  var backupErrEl = document.getElementById('backupErr');
+  var backupBusy = false;
+
+  function closeBackupModal(){
+    backupModal.classList.add('hidden');
+    backupErrEl.textContent = '';
+  }
+  function setBackupBtnsDisabled(flag){
+    var btns = backupListEl.querySelectorAll('button');
+    for(var i=0;i<btns.length;i++){ btns[i].disabled = !!flag; }
+  }
+  document.getElementById('backupClose').addEventListener(
+    'click', closeBackupModal
+  );
+  bindBackdropClose(backupModal, closeBackupModal);
+
+  function performRestore(backup, token, retried){
+    if(backupBusy) return;
+    backupBusy = true;
+    backupErrEl.textContent = '';
+    setBackupBtnsDisabled(true);
+    var hdrs = {'Content-Type':'application/json'};
+    if(token) hdrs['Authorization'] = 'Bearer ' + token;
+    fetch('/api/restore', {
+      method:'POST',
+      headers:hdrs,
+      body:JSON.stringify({name:backup.name})
+    }).then(function(response){
+      if(response.ok) return response.json();
+      return response.json().catch(function(){ return {}; }).then(function(b){
+        var err = new Error(b.error || ('HTTP ' + response.status));
+        err.status = response.status;
+        throw err;
+      });
+    }).then(function(state){
+      backupBusy = false;
+      stateConflictBlocked = false;
+      stateSaveQueued = false;
+      stateSaveQueuedMigration = false;
+      sharedState = state;
+      cacheSharedState();
+      closeFolderModal();
+      closeBackupModal();
+      render();
+      showToast('已恢复选定历史版本');
+    }).catch(function(error){
+      backupBusy = false;
+      if(error.status === 401){
+        stateAuthRequired = true;
+        safeRemove('silnav_admin_token');
+        if(!retried){
+          requestAdminToken(
+            function(val){ performRestore(backup, val, true); },
+            function(){
+              setBackupBtnsDisabled(false);
+              backupErrEl.textContent = '需要管理令牌才能恢复备份';
+            }
+          );
+          return;
+        }
+      }
+      setBackupBtnsDisabled(false);
+      backupErrEl.textContent = '恢复失败：' + error.message;
+    });
+  }
+
+  function renderBackupList(backups){
+    backupListEl.innerHTML = '';
+    backupErrEl.textContent = '';
+    var list = Array.isArray(backups) ? backups.slice(0, 10) : [];
+    if(!list.length){
+      var empty = document.createElement('div');
+      empty.className = 'backup-empty';
+      empty.textContent = '暂无可恢复的历史版本';
+      backupListEl.appendChild(empty);
+      return;
+    }
+    list.forEach(function(backup, idx){
+      var row = document.createElement('div');
+      row.className = 'backup-item';
+      var meta = document.createElement('div');
+      meta.className = 'backup-meta';
+      var t = document.createElement('div');
+      t.className = 'backup-time';
+      var timeText = backup.time ?
+        new Date(backup.time).toLocaleString() : backup.name;
+      t.textContent = timeText;
+      var sub = document.createElement('div');
+      sub.className = 'backup-sub';
+      var tag = idx === 0 ? '最近备份' : ('历史版本 #' + (idx + 1));
+      var sizeText = typeof backup.size === 'number' ?
+        (' · ' + formatBytesHuman(backup.size)) : '';
+      sub.textContent = tag + sizeText;
+      meta.appendChild(t);
+      meta.appendChild(sub);
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-ghost';
+      btn.textContent = '恢复此版本';
+      btn.addEventListener('click', function(){
+        if(backupBusy) return;
+        var msg = '确定恢复到该版本？当前数据会先自动备份。\n备份时间：' +
+          timeText;
+        if(!confirm(msg)) return;
+        withAdminToken(
+          function(token){ performRestore(backup, token, false); },
+          function(){
+            backupErrEl.textContent = '需要管理令牌才能恢复备份';
+          }
+        );
+      });
+      row.appendChild(meta);
+      row.appendChild(btn);
+      backupListEl.appendChild(row);
+    });
+  }
+
+  function openBackupList(token, retried){
+    var hdrs = {};
+    if(token) hdrs['Authorization'] = 'Bearer ' + token;
+    fetch('/api/backups', {cache:'no-store', headers:hdrs}).then(function(r){
+      if(isStaticApiResponse(r)){
+        enterStaticMode();
+        showToast('纯静态模式不支持 NAS 历史备份', 'error');
+        return null;
+      }
+      if(r.status === 401){
+        stateAuthRequired = true;
+        safeRemove('silnav_admin_token');
+        if(!retried){
+          requestAdminToken(
+            function(val){ openBackupList(val, true); },
+            function(){ showToast('需要管理令牌才能查看历史备份', 'error'); }
+          );
+          return null;
+        }
+        throw new Error('管理令牌不正确');
+      }
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function(data){
+      if(!data) return;
+      renderBackupList(data.backups || []);
+      backupModal.classList.remove('hidden');
+    }).catch(function(error){
+      showToast('无法读取历史备份：' + error.message, 'error');
+    });
+  }
+
   document.getElementById('restoreBackup').addEventListener('click', function(){
     closeManageMenu();
-    fetch('/api/backups', {cache:'no-store'}).then(function(response){ if(!response.ok) throw new Error('HTTP '+response.status); return response.json(); }).then(function(data){
-      var backup = data.backups && data.backups[0];
-      if(!backup){ showToast('暂无可恢复的历史版本', 'error'); return; }
-      if(!confirm('确定恢复上一版本？当前数据会先自动备份。\n备份时间：' + new Date(backup.time).toLocaleString())) return;
-      function restore(token){
-        fetch('/api/restore', {method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+(token||'')}, body:JSON.stringify({name:backup.name})}).then(function(response){
-          if(response.ok) return response.json();
-          return response.json().catch(function(){return {};}).then(function(body){var e=new Error(body.error||('HTTP '+response.status));e.status=response.status;throw e;});
-        }).then(function(state){ sharedState=state; cacheSharedState(); render(); showToast('已恢复上一版本'); }).catch(function(error){ showToast('恢复失败：'+error.message,'error'); });
-      }
-      if(!stateAuthRequired) restore(''); else { var token=safeGetText('silnav_admin_token'); if(token) restore(token); else requestAdminToken(restore); }
-    }).catch(function(error){ showToast('无法读取历史备份：'+error.message,'error'); });
+    if(backendMode === 'static'){
+      showToast('纯静态模式不支持 NAS 历史备份，请使用导出配置', 'error');
+      return;
+    }
+    withAdminToken(
+      function(token){ openBackupList(token, false); },
+      function(){ showToast('需要管理令牌才能查看历史备份', 'error'); }
+    );
   });
 
-  function fetchFaviconPromise(url){ return new Promise(function(resolve,reject){ fetchFaviconUrl(url,resolve,reject); }); }
+  var repairingIcons = false;
+  function fetchFaviconPromise(url, token){
+    return new Promise(function(resolve, reject){
+      fetchFaviconUrl(url, resolve, reject, {token:token});
+    });
+  }
+  function applyRepairedIcon(state, task, icon){
+    if(task.kind === 'user'){
+      for(var i=0;i<state.userLinks.length;i++){
+        if(state.userLinks[i].id === task.uid){
+          state.userLinks[i].icon = icon;
+          break;
+        }
+      }
+    } else {
+      var prev = state.overrides[task.id] || {};
+      state.overrides[task.id] = Object.assign({}, prev, {icon:icon});
+    }
+  }
   document.getElementById('repairIcons').addEventListener('click', function(){
     closeManageMenu();
-    var state=ensureSharedState(), tasks=[];
-    (cfg.nas||[]).forEach(function(link,i){ var id='nas:'+i, ov=state.overrides[id]||{}; if(!(ov.icon||link.icon||ov.iconText||link.iconText) && (link.external||link.internal)) tasks.push({kind:'override',id:id,url:link.external||link.internal}); });
-    var scope=(mode==='internal')?cfg.internal:cfg.external;
-    (scope&&scope.categories||[]).forEach(function(cat){ (cat.links||[]).forEach(function(link,i){ var id='cfg:'+cat.name+':'+i,ov=state.overrides[id]||{}; if(!(ov.icon||link.icon||ov.iconText||link.iconText)&&link.url) tasks.push({kind:'override',id:id,url:link.url}); }); });
-    state.userLinks.forEach(function(link,i){ if(!link.icon && !link.iconText) tasks.push({kind:'user',index:i,url:link.external||link.url||link.internal}); });
+    if(repairingIcons){ showToast('正在修复缺失图标，请稍候'); return; }
+    var state = ensureSharedState(), tasks = [];
+    (cfg.nas || []).forEach(function(link, i){
+      var id = 'nas:' + i, ov = state.overrides[id] || {};
+      if(state.hidden.indexOf(id) >= 0) return;
+      var u = ov.external || link.external || ov.internal || link.internal;
+      if(!(ov.icon || link.icon || ov.iconText || link.iconText) && u){
+        tasks.push({kind:'override', id:id, url:u});
+      }
+    });
+    var scope = (mode === 'internal') ? cfg.internal : cfg.external;
+    (scope && scope.categories || []).forEach(function(cat){
+      (cat.links || []).forEach(function(link, i){
+        var id = 'cfg:' + cat.name + ':' + i;
+        if(state.hidden.indexOf(id) >= 0) return;
+        var ov = state.overrides[id] || {};
+        var u = ov.url || link.url;
+        if(!(ov.icon || link.icon || ov.iconText || link.iconText) && u){
+          tasks.push({kind:'override', id:id, url:u});
+        }
+      });
+    });
+    state.userLinks.forEach(function(link){
+      if(state.hidden.indexOf('user:' + link.id) >= 0) return;
+      var u = link.external || link.url || link.internal;
+      if(!link.icon && !link.iconText && u){
+        tasks.push({kind:'user', uid:link.id, url:u});
+      }
+    });
     if(!tasks.length){ showToast('没有缺失图标的网址'); return; }
-    if(!confirm('将只获取 '+tasks.length+' 个缺失图标，不会覆盖已有或自定义图标。确定继续吗？')) return;
-    var done=0, failed=0, cursor=0;
-    function worker(){
-      if(cursor>=tasks.length) return Promise.resolve();
-      var task=tasks[cursor++];
-      return fetchFaviconPromise(task.url).then(function(icon){
-        if(task.kind==='user') state.userLinks[task.index].icon=icon;
-        else { state.overrides[task.id]=Object.assign({},state.overrides[task.id]||{}, {icon:icon}); }
-        done++;
-      }).catch(function(){failed++;}).then(worker);
+    var msg = '将只获取 ' + tasks.length +
+      ' 个缺失图标，不会覆盖已有或自定义图标。确定继续吗？';
+    if(!confirm(msg)) return;
+    var queue = tasks.slice(), done = 0, failed = 0;
+    function runRepair(token, retried){
+      repairingIcons = true;
+      var authFailed = false;
+      showToast('正在获取缺失图标，请稍候…');
+      function worker(){
+        if(authFailed || !queue.length) return Promise.resolve();
+        var task = queue.shift();
+        return fetchFaviconPromise(task.url, token).then(function(icon){
+          applyRepairedIcon(state, task, icon);
+          done++;
+        }).catch(function(info){
+          if(info && info.authRequired){
+            queue.unshift(task);
+            authFailed = true;
+            return;
+          }
+          failed++;
+        }).then(worker);
+      }
+      Promise.all([worker(), worker(), worker()]).then(function(){
+        if(authFailed && !retried){
+          requestAdminToken(
+            function(val){ runRepair(val, true); },
+            function(){
+              repairingIcons = false;
+              if(done > 0){
+                cacheSharedState();
+                saveSharedState(false);
+                render();
+              }
+              showToast('需要管理令牌才能继续修复图标', 'error');
+            }
+          );
+          return;
+        }
+        repairingIcons = false;
+        if(done > 0){
+          cacheSharedState();
+          saveSharedState(false);
+          render();
+        }
+        if(authFailed){
+          showToast('管理令牌不正确，图标修复已中止', 'error');
+          return;
+        }
+        showToast('缺失图标修复完成：成功 ' + done + '，失败 ' + failed);
+      });
     }
-    Promise.all([worker(),worker(),worker()]).then(function(){ cacheSharedState(); saveSharedState(false); render(); showToast('缺失图标修复完成：成功 '+done+'，失败 '+failed); });
+    withAdminToken(
+      function(token){ runRepair(token, false); },
+      function(){ showToast('已取消修复缺失图标'); }
+    );
   });
 
   document.getElementById('exportConfig').addEventListener('click', function(){
@@ -3529,6 +4169,7 @@
       closeManageMenu();
       if(!modal.classList.contains('hidden')){ closeModal(); return; }
       if(!document.getElementById('tokenModal').classList.contains('hidden')){ closeTokenModal(); return; }
+      if(!backupModal.classList.contains('hidden')){ closeBackupModal(); return; }
       if(!speedModal.classList.contains('hidden')){ closeSpeedModal(); return; }
       if(!folderModal.classList.contains('hidden')){ closeFolderModal(); return; }
       return;

@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -134,5 +137,343 @@ func TestHandleOrderConcurrent(t *testing.T) {
 	close(errs)
 	for code := range errs {
 		t.Fatalf("concurrent PUT /api/order failed with status %d", code)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(
+	req *http.Request,
+) (*http.Response, error) {
+	return f(req)
+}
+
+func mockIconResp(ct string, body []byte) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{ct}},
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+}
+
+func TestHandleIconSecurityAndAuth(t *testing.T) {
+	iconURL := "/api/icon?url=https://favicon.im/example.com"
+	pngBytes := []byte{
+		0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0,
+	}
+
+	t.Run("rejects svg content-type", func(t *testing.T) {
+		svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)
+		s := &server{
+			iconSem: make(chan struct{}, 4),
+			iconClient: &http.Client{
+				Transport: roundTripFunc(func(
+					req *http.Request,
+				) (*http.Response, error) {
+					return mockIconResp("image/svg+xml", svg), nil
+				}),
+			},
+		}
+		req := httptest.NewRequest(http.MethodGet, iconURL, nil)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		s.handleIcon(rec, req)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502", rec.Code)
+		}
+	})
+
+	t.Run("rejects svg disguised as png", func(t *testing.T) {
+		fake := []byte(` <svg onload="alert(1)"></svg>`)
+		s := &server{
+			iconSem: make(chan struct{}, 4),
+			iconClient: &http.Client{
+				Transport: roundTripFunc(func(
+					req *http.Request,
+				) (*http.Response, error) {
+					return mockIconResp("image/png", fake), nil
+				}),
+			},
+		}
+		req := httptest.NewRequest(http.MethodGet, iconURL, nil)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		s.handleIcon(rec, req)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502", rec.Code)
+		}
+	})
+
+	t.Run("requires token and sets headers", func(t *testing.T) {
+		var hasDeadline bool
+		s := &server{
+			token:   "secret-token",
+			iconSem: make(chan struct{}, 4),
+			iconClient: &http.Client{
+				Transport: roundTripFunc(func(
+					req *http.Request,
+				) (*http.Response, error) {
+					_, hasDeadline = req.Context().Deadline()
+					return mockIconResp("image/png", pngBytes), nil
+				}),
+			},
+		}
+
+		reqNoAuth := httptest.NewRequest(http.MethodGet, iconURL, nil)
+		reqNoAuth.Header.Set("Sec-Fetch-Site", "same-origin")
+		recNoAuth := httptest.NewRecorder()
+		s.handleIcon(recNoAuth, reqNoAuth)
+		if recNoAuth.Code != http.StatusUnauthorized {
+			t.Fatalf("no token: %d, want 401", recNoAuth.Code)
+		}
+
+		reqBad := httptest.NewRequest(http.MethodGet, iconURL, nil)
+		reqBad.Header.Set("Authorization", "Bearer wrong-token")
+		reqBad.Header.Set("Sec-Fetch-Site", "same-origin")
+		recBad := httptest.NewRecorder()
+		s.handleIcon(recBad, reqBad)
+		if recBad.Code != http.StatusUnauthorized {
+			t.Fatalf("bad token: %d, want 401", recBad.Code)
+		}
+
+		reqOK := httptest.NewRequest(http.MethodGet, iconURL, nil)
+		reqOK.Header.Set("Authorization", "Bearer secret-token")
+		reqOK.Header.Set("Sec-Fetch-Site", "same-origin")
+		recOK := httptest.NewRecorder()
+		s.handleIcon(recOK, reqOK)
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("valid token: %d, want 200", recOK.Code)
+		}
+		if !hasDeadline {
+			t.Fatalf("upstream request missing context deadline")
+		}
+		csp := recOK.Header().Get("Content-Security-Policy")
+		if csp != "default-src 'none'; sandbox" {
+			t.Fatalf("CSP = %q", csp)
+		}
+		nosniff := recOK.Header().Get("X-Content-Type-Options")
+		if nosniff != "nosniff" {
+			t.Fatalf("nosniff = %q", nosniff)
+		}
+		cc := recOK.Header().Get("Cache-Control")
+		if cc != "private, max-age=86400" {
+			t.Fatalf("Cache-Control = %q", cc)
+		}
+	})
+
+	t.Run("rejects cross-site and open proxy", func(t *testing.T) {
+		s := &server{
+			iconSem: make(chan struct{}, 4),
+			iconClient: &http.Client{
+				Transport: roundTripFunc(func(
+					req *http.Request,
+				) (*http.Response, error) {
+					t.Fatalf("unexpected upstream call: %s", req.URL)
+					return nil, nil
+				}),
+			},
+		}
+
+		reqCross := httptest.NewRequest(http.MethodGet, iconURL, nil)
+		reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
+		recCross := httptest.NewRecorder()
+		s.handleIcon(recCross, reqCross)
+		if recCross.Code != http.StatusForbidden {
+			t.Fatalf("cross-site: %d, want 403", recCross.Code)
+		}
+
+		loopURL := "/api/icon?url=http://127.0.0.1/favicon.ico"
+		reqLoop := httptest.NewRequest(http.MethodGet, loopURL, nil)
+		reqLoop.Header.Set("Sec-Fetch-Site", "same-origin")
+		recLoop := httptest.NewRecorder()
+		s.handleIcon(recLoop, reqLoop)
+		if recLoop.Code != http.StatusBadRequest {
+			t.Fatalf("loopback: %d, want 400", recLoop.Code)
+		}
+
+		anyURL := "/api/icon?url=https://example.com/photo.png"
+		reqAny := httptest.NewRequest(http.MethodGet, anyURL, nil)
+		reqAny.Header.Set("Sec-Fetch-Site", "same-origin")
+		recAny := httptest.NewRecorder()
+		s.handleIcon(recAny, reqAny)
+		if recAny.Code != http.StatusBadRequest {
+			t.Fatalf("arbitrary path: %d, want 400", recAny.Code)
+		}
+	})
+
+	t.Run("propagates context cancellation", func(t *testing.T) {
+		var seenErr error
+		s := &server{
+			iconSem: make(chan struct{}, 4),
+			iconClient: &http.Client{
+				Transport: roundTripFunc(func(
+					req *http.Request,
+				) (*http.Response, error) {
+					seenErr = req.Context().Err()
+					return nil, seenErr
+				}),
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest(http.MethodGet, iconURL, nil)
+		req = req.WithContext(ctx)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		s.handleIcon(rec, req)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("cancelled: %d, want 502", rec.Code)
+		}
+		if seenErr != context.Canceled {
+			t.Fatalf("ctx err = %v, want Canceled", seenErr)
+		}
+	})
+}
+
+func TestHandleBackupsAuth(t *testing.T) {
+	dir := t.TempDir()
+	backupDir := filepath.Join(dir, "backups")
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sample := []byte(`{"version":1,"revision":1,"userLinks":[],` +
+		`"overrides":{},"hidden":[]}`)
+	f1 := filepath.Join(backupDir, "state-20260101-000001.000.json")
+	f2 := filepath.Join(backupDir, "state-20260101-000002.000.json")
+	if err := os.WriteFile(f1, sample, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, sample, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &server{backupDir: backupDir, token: "secret-token"}
+
+	reqNoAuth := httptest.NewRequest(http.MethodGet, "/api/backups", nil)
+	recNoAuth := httptest.NewRecorder()
+	s.handleBackups(recNoAuth, reqNoAuth)
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d, want 401", recNoAuth.Code)
+	}
+	authHdr := recNoAuth.Header().Get("X-Silnav-Auth-Required")
+	if authHdr != "true" {
+		t.Fatalf("auth header = %q, want true", authHdr)
+	}
+
+	reqBad := httptest.NewRequest(http.MethodGet, "/api/backups", nil)
+	reqBad.Header.Set("Authorization", "Bearer wrong-token")
+	recBad := httptest.NewRecorder()
+	s.handleBackups(recBad, reqBad)
+	if recBad.Code != http.StatusUnauthorized {
+		t.Fatalf("bad token: %d, want 401", recBad.Code)
+	}
+
+	reqOK := httptest.NewRequest(http.MethodGet, "/api/backups", nil)
+	reqOK.Header.Set("Authorization", "Bearer secret-token")
+	recOK := httptest.NewRecorder()
+	s.handleBackups(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("valid token: %d, want 200", recOK.Code)
+	}
+	var body struct {
+		Backups []struct {
+			Name string `json:"name"`
+		} `json:"backups"`
+	}
+	if err := json.Unmarshal(recOK.Body.Bytes(), &body); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	wantFirst := "state-20260101-000002.000.json"
+	if len(body.Backups) != 2 || body.Backups[0].Name != wantFirst {
+		t.Fatalf("unexpected backups: %+v", body.Backups)
+	}
+
+	sOpen := &server{backupDir: backupDir}
+	reqOpen := httptest.NewRequest(http.MethodGet, "/api/backups", nil)
+	recOpen := httptest.NewRecorder()
+	sOpen.handleBackups(recOpen, reqOpen)
+	if recOpen.Code != http.StatusOK {
+		t.Fatalf("open backups: %d, want 200", recOpen.Code)
+	}
+}
+
+func TestHandleStateRevisionConflictAndAuth(t *testing.T) {
+	dir := t.TempDir()
+	s := &server{
+		stateFile: filepath.Join(dir, "state.json"),
+		backupDir: filepath.Join(dir, "backups"),
+		token:     "secret-token",
+	}
+
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	recGet := httptest.NewRecorder()
+	s.handleState(recGet, reqGet)
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET state: %d, want 200", recGet.Code)
+	}
+
+	rev0 := []byte(`{"version":1,"revision":0,"userLinks":[` +
+		`{"id":1,"name":"Ex","url":"https://example.com"}],` +
+		`"overrides":{},"hidden":[]}`)
+
+	reqNoAuth := httptest.NewRequest(
+		http.MethodPut, "/api/state", bytes.NewReader(rev0),
+	)
+	recNoAuth := httptest.NewRecorder()
+	s.handleState(recNoAuth, reqNoAuth)
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("PUT no token: %d, want 401", recNoAuth.Code)
+	}
+
+	reqPut1 := httptest.NewRequest(
+		http.MethodPut, "/api/state", bytes.NewReader(rev0),
+	)
+	reqPut1.Header.Set("Authorization", "Bearer secret-token")
+	recPut1 := httptest.NewRecorder()
+	s.handleState(recPut1, reqPut1)
+	if recPut1.Code != http.StatusOK {
+		t.Fatalf("first PUT: %d, want 200", recPut1.Code)
+	}
+	var saved1 stateData
+	if err := json.Unmarshal(recPut1.Body.Bytes(), &saved1); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if saved1.Revision != 1 {
+		t.Fatalf("revision = %d, want 1", saved1.Revision)
+	}
+
+	reqStale := httptest.NewRequest(
+		http.MethodPut, "/api/state", bytes.NewReader(rev0),
+	)
+	reqStale.Header.Set("Authorization", "Bearer secret-token")
+	recStale := httptest.NewRecorder()
+	s.handleState(recStale, reqStale)
+	if recStale.Code != http.StatusConflict {
+		t.Fatalf("stale PUT: %d, want 409", recStale.Code)
+	}
+
+	rev1 := []byte(`{"version":1,"revision":1,"userLinks":[` +
+		`{"id":1,"name":"Up","url":"https://example.com"}],` +
+		`"overrides":{},"hidden":[]}`)
+	reqPut2 := httptest.NewRequest(
+		http.MethodPut, "/api/state", bytes.NewReader(rev1),
+	)
+	reqPut2.Header.Set("Authorization", "Bearer secret-token")
+	recPut2 := httptest.NewRecorder()
+	s.handleState(recPut2, reqPut2)
+	if recPut2.Code != http.StatusOK {
+		t.Fatalf("second PUT: %d, want 200", recPut2.Code)
+	}
+	var saved2 stateData
+	if err := json.Unmarshal(recPut2.Body.Bytes(), &saved2); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if saved2.Revision != 2 {
+		t.Fatalf("revision = %d, want 2", saved2.Revision)
+	}
+	entries, err := os.ReadDir(s.backupDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("backups = %d, err = %v", len(entries), err)
 	}
 }
