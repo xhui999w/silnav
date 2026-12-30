@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -231,8 +233,15 @@ func (s *server) currentState() (stateData, error) {
 func (s *server) handleBackups(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	authReq := fmt.Sprintf("%t", s.token != "")
+	w.Header().Set("X-Silnav-Auth-Required", authReq)
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
 		writeError(w, http.StatusMethodNotAllowed, "不支持此请求方法")
+		return
+	}
+	if !s.authorized(r) {
+		writeError(w, http.StatusUnauthorized, "管理令牌不正确")
 		return
 	}
 	entries, err := os.ReadDir(s.backupDir)
@@ -413,7 +422,7 @@ func newIconClient() *http.Client {
 		Timeout:   8 * time.Second,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 3 || !safeIconURL(req.URL) {
+			if len(via) > 3 || !safeIconURLCtx(req.Context(), req.URL) {
 				return errors.New("redirect rejected")
 			}
 			return nil
@@ -421,45 +430,173 @@ func newIconClient() *http.Client {
 	}
 }
 
+func safeIconURLCtx(ctx context.Context, target *url.URL) bool {
+	if target == nil || target.Hostname() == "" || target.User != nil {
+		return false
+	}
+	if target.Scheme != "https" && target.Scheme != "http" {
+		return false
+	}
+	if allowedIconHost(target.Hostname()) {
+		return true
+	}
+	if ip := net.ParseIP(target.Hostname()); ip != nil {
+		return !isBlockedIP(ip)
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(
+		lookupCtx, "ip", target.Hostname(),
+	)
+	if err != nil || len(ips) == 0 {
+		return false
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func isAllowedIconTarget(ctx context.Context, target *url.URL) bool {
+	if target == nil {
+		return false
+	}
+	allowed := allowedIconHost(target.Hostname()) ||
+		strings.EqualFold(target.Path, "/favicon.ico")
+	return allowed && safeIconURLCtx(ctx, target)
+}
+
+func isSameOriginIconRequest(r *http.Request) bool {
+	site := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))
+	if site != "" && !strings.EqualFold(site, "same-origin") {
+		return false
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+		u, err := url.Parse(ref)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	return true
+}
+
+func allowedIconMediaType(rawHeader string) (string, bool) {
+	mediaType, _, err := mime.ParseMediaType(rawHeader)
+	if err != nil {
+		return "", false
+	}
+	mt := strings.ToLower(mediaType)
+	switch mt {
+	case "image/png", "image/jpeg", "image/jpg", "image/gif",
+		"image/webp", "image/x-icon", "image/vnd.microsoft.icon",
+		"image/bmp", "image/avif":
+		return mt, true
+	default:
+		return "", false
+	}
+}
+
+func looksLikeMarkupOrSVG(data []byte) bool {
+	trimmed := bytes.TrimSpace(data)
+	trimmed = bytes.TrimPrefix(trimmed, []byte{0xEF, 0xBB, 0xBF})
+	trimmed = bytes.TrimSpace(trimmed)
+	if len(trimmed) == 0 || trimmed[0] == '<' {
+		return true
+	}
+	detected := strings.ToLower(http.DetectContentType(data))
+	return strings.HasPrefix(detected, "text/html") ||
+		strings.HasPrefix(detected, "text/xml") ||
+		strings.HasPrefix(detected, "application/xml") ||
+		strings.Contains(detected, "svg")
+}
+
+func writeIconError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writeError(w, status, msg)
+}
+
 func (s *server) handleIcon(w http.ResponseWriter, r *http.Request) {
+	authReq := fmt.Sprintf("%t", s.token != "")
+	w.Header().Set("X-Silnav-Auth-Required", authReq)
 	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "不支持此请求方法")
+		w.Header().Set("Allow", "GET")
+		writeIconError(w, http.StatusMethodNotAllowed, "不支持此请求方法")
 		return
 	}
+	if !s.authorized(r) {
+		writeIconError(w, http.StatusUnauthorized, "管理令牌不正确")
+		return
+	}
+	if !isSameOriginIconRequest(r) {
+		writeIconError(w, http.StatusForbidden, "仅允许本站同源请求图标")
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
 	target, err := url.Parse(r.URL.Query().Get("url"))
-	if err != nil || !safeIconURL(target) {
-		writeError(w, http.StatusBadRequest, "图标来源不受支持")
+	if err != nil || !isAllowedIconTarget(reqCtx, target) {
+		writeIconError(w, http.StatusBadRequest, "图标来源不受支持")
 		return
 	}
 	select {
 	case s.iconSem <- struct{}{}:
 		defer func() { <-s.iconSem }()
 	default:
-		writeError(w, http.StatusTooManyRequests, "图标请求过于频繁，请稍后重试")
+		msg := "图标请求过于频繁，请稍后重试"
+		writeIconError(w, http.StatusTooManyRequests, msg)
 		return
 	}
-	resp, err := s.iconClient.Get(target.String())
+	upstreamReq, err := http.NewRequestWithContext(
+		reqCtx, http.MethodGet, target.String(), nil,
+	)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "图标获取失败")
+		writeIconError(w, http.StatusBadRequest, "图标来源不受支持")
+		return
+	}
+	resp, err := s.iconClient.Do(upstreamReq)
+	if err != nil {
+		writeIconError(w, http.StatusBadGateway, "图标获取失败")
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		writeError(w, http.StatusBadGateway, "图标获取失败")
+		writeIconError(w, http.StatusBadGateway, "图标获取失败")
 		return
 	}
-	contentType := resp.Header.Get("Content-Type")
-	if !strings.HasPrefix(contentType, "image/") {
-		writeError(w, http.StatusBadGateway, "返回内容不是图片")
+	mediaType, ok := allowedIconMediaType(
+		resp.Header.Get("Content-Type"),
+	)
+	if !ok {
+		writeIconError(w, http.StatusBadGateway, "不支持的图标格式")
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10+1))
 	if err != nil || len(data) == 0 || len(data) > 512<<10 {
-		writeError(w, http.StatusBadGateway, "图标数据无效或过大")
+		writeIconError(w, http.StatusBadGateway, "图标数据无效或过大")
 		return
 	}
-	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	if looksLikeMarkupOrSVG(data) {
+		writeIconError(w, http.StatusBadGateway, "不支持的图标格式")
+		return
+	}
+	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set(
+		"Content-Security-Policy", "default-src 'none'; sandbox",
+	)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if s.token != "" {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+	}
 	_, _ = w.Write(data)
 }
 
