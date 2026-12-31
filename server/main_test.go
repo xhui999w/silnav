@@ -505,4 +505,11 @@ func TestExtractIconCandidatesAndSanitizeSVG(t *testing.T) {
 	if _, _, ok := detectSiteIconMediaType("image/x-icon", []byte("<!DOCTYPE html><html><body>404</body></html>")); ok {
 		t.Fatalf("HTML fallback page should be rejected")
 	}
+
+	if !isAuthGatePage(nil, `<html><head><title>Sign in ・ Cloudflare Access</title></head></html>`) {
+		t.Fatalf("Cloudflare Access login page should be detected as auth gate")
+	}
+	if isAuthGatePage(nil, `<html><head><title>拾光 Loom</title></head></html>`) {
+		t.Fatalf("normal app page should not be flagged as auth gate")
+	}
 }

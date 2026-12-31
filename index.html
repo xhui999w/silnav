@@ -1542,6 +1542,12 @@
           onFail({forbidden:true});
           return null;
         }
+        if(resp.status === 422){
+          resp.json().catch(function(){ return {}; }).then(function(body){
+            onFail({authGate:true, message:body.error || '该网址受登录验证保护，请手动上传图标'});
+          });
+          return null;
+        }
         if(isStaticApiResponse(resp)){
           enterStaticMode();
           i = 0;
@@ -3636,6 +3642,10 @@
         }
         if(info && info.forbidden){
           mErr.textContent = '仅允许本站同源请求图标';
+          return;
+        }
+        if(info && info.authGate){
+          mErr.textContent = info.message || '该网址受登录验证保护，请手动上传图标或使用文字图标';
           return;
         }
         mErr.textContent =

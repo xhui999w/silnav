@@ -529,10 +529,30 @@ func writeIconError(w http.ResponseWriter, status int, msg string) {
 var (
 	linkTagRe       = regexp.MustCompile(`(?is)<link\b[^>]*>`)
 	htmlAttrRe      = regexp.MustCompile(`(?is)([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	htmlTitleRe     = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
 	svgDangerousTag = regexp.MustCompile(`(?is)<\s*(script|foreignObject|iframe|object|embed)\b[^>]*>.*?<\s*/\s*(script|foreignObject|iframe|object|embed)\s*>|<\s*(script|foreignObject|iframe|object|embed)\b[^>]*/?\s*>`)
 	svgEventAttr    = regexp.MustCompile(`(?is)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
 	svgJSProto      = regexp.MustCompile(`(?is)javascript\s*:`)
+	errIconAuthGate = errors.New("icon behind auth gate")
 )
+
+func isAuthGatePage(finalURL *url.URL, pageHTML string) bool {
+	if finalURL != nil {
+		h := strings.ToLower(finalURL.Hostname())
+		if h == "cloudflareaccess.com" || strings.HasSuffix(h, ".cloudflareaccess.com") {
+			return true
+		}
+	}
+	if m := htmlTitleRe.FindStringSubmatch(pageHTML); len(m) > 1 {
+		title := strings.ToLower(html.UnescapeString(strings.TrimSpace(m[1])))
+		if strings.Contains(title, "cloudflare access") ||
+			strings.Contains(title, "just a moment") ||
+			strings.Contains(title, "attention required! | cloudflare") {
+			return true
+		}
+	}
+	return false
+}
 
 type iconCandidate struct {
 	href  string
@@ -735,7 +755,15 @@ func (s *server) discoverSiteIcon(ctx context.Context, siteURL *url.URL) ([]byte
 			}
 			if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 				body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-				candidates = extractIconCandidates(string(body))
+				pageStr := string(body)
+				if isAuthGatePage(baseURL, pageStr) {
+					resp.Body.Close()
+					return nil, "", errIconAuthGate
+				}
+				candidates = extractIconCandidates(pageStr)
+			} else if isAuthGatePage(baseURL, "") {
+				resp.Body.Close()
+				return nil, "", errIconAuthGate
 			}
 			resp.Body.Close()
 		}
@@ -812,6 +840,10 @@ func (s *server) handleIcon(w http.ResponseWriter, r *http.Request) {
 		}
 		data, mediaType, err := s.discoverSiteIcon(reqCtx, siteURL)
 		if err != nil {
+			if errors.Is(err, errIconAuthGate) {
+				writeIconError(w, http.StatusUnprocessableEntity, "该网址受 Cloudflare 登录验证保护，请手动上传图标或使用文字图标")
+				return
+			}
 			writeIconError(w, http.StatusBadGateway, "图标获取失败")
 			return
 		}
