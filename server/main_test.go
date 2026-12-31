@@ -477,3 +477,32 @@ func TestHandleStateRevisionConflictAndAuth(t *testing.T) {
 		t.Fatalf("backups = %d, err = %v", len(entries), err)
 	}
 }
+
+func TestExtractIconCandidatesAndSanitizeSVG(t *testing.T) {
+	page := `<!doctype html><html><head>
+		<link rel="stylesheet" href="/app.css">
+		<link rel="shortcut icon" href="/favicon.ico">
+		<link href="/assets/logo.svg" rel="icon" type="image/svg+xml">
+		<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+	</head></html>`
+	cands := extractIconCandidates(page)
+	if len(cands) != 3 {
+		t.Fatalf("got %d candidates (%v), want 3", len(cands), cands)
+	}
+	if cands[0] != "/apple-touch-icon.png" {
+		t.Fatalf("top candidate = %q, want /apple-touch-icon.png", cands[0])
+	}
+
+	inline := `data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20onload%3D%22alert(1)%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cscript%3Ealert(2)%3C%2Fscript%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%2210%22%2F%3E%3C%2Fsvg%3E`
+	data, ct, ok := decodeDataImageURL(inline)
+	if !ok || ct != "image/svg+xml" {
+		t.Fatalf("decodeDataImageURL failed: ok=%v ct=%q", ok, ct)
+	}
+	if bytes.Contains(bytes.ToLower(data), []byte("<script")) || bytes.Contains(bytes.ToLower(data), []byte("onload")) {
+		t.Fatalf("SVG sanitization missed script/event handler: %s", string(data))
+	}
+
+	if _, _, ok := detectSiteIconMediaType("image/x-icon", []byte("<!DOCTYPE html><html><body>404</body></html>")); ok {
+		t.Fatalf("HTML fallback page should be rejected")
+	}
+}

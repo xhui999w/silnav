@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"mime"
@@ -16,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -523,6 +526,258 @@ func writeIconError(w http.ResponseWriter, status int, msg string) {
 	writeError(w, status, msg)
 }
 
+var (
+	linkTagRe       = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	htmlAttrRe      = regexp.MustCompile(`(?is)([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	svgDangerousTag = regexp.MustCompile(`(?is)<\s*(script|foreignObject|iframe|object|embed)\b[^>]*>.*?<\s*/\s*(script|foreignObject|iframe|object|embed)\s*>|<\s*(script|foreignObject|iframe|object|embed)\b[^>]*/?\s*>`)
+	svgEventAttr    = regexp.MustCompile(`(?is)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
+	svgJSProto      = regexp.MustCompile(`(?is)javascript\s*:`)
+)
+
+type iconCandidate struct {
+	href  string
+	score int
+}
+
+func extractIconCandidates(pageHTML string) []string {
+	var list []iconCandidate
+	seen := make(map[string]struct{})
+	for _, tag := range linkTagRe.FindAllString(pageHTML, 64) {
+		attrs := make(map[string]string)
+		for _, m := range htmlAttrRe.FindAllStringSubmatch(tag, -1) {
+			key := strings.ToLower(m[1])
+			val := m[2]
+			if val == "" {
+				val = m[3]
+			}
+			if val == "" {
+				val = m[4]
+			}
+			attrs[key] = html.UnescapeString(strings.TrimSpace(val))
+		}
+		rel := strings.ToLower(attrs["rel"])
+		href := strings.TrimSpace(attrs["href"])
+		if href == "" || rel == "" {
+			continue
+		}
+		isIcon := false
+		score := 10
+		for _, tok := range strings.Fields(rel) {
+			switch tok {
+			case "icon":
+				isIcon = true
+				score = 30
+			case "apple-touch-icon", "apple-touch-icon-precomposed":
+				isIcon = true
+				score = 45
+			case "mask-icon":
+				isIcon = true
+				score = 15
+			}
+		}
+		if !isIcon {
+			continue
+		}
+		lowerHref := strings.ToLower(href)
+		typ := strings.ToLower(attrs["type"])
+		if strings.Contains(typ, "png") || strings.HasSuffix(lowerHref, ".png") || strings.Contains(typ, "webp") || strings.HasSuffix(lowerHref, ".webp") {
+			score += 20
+		} else if strings.Contains(typ, "svg") || strings.HasSuffix(lowerHref, ".svg") || strings.HasPrefix(lowerHref, "data:image/svg+xml") {
+			score += 18
+		}
+		if sizes := strings.ToLower(attrs["sizes"]); sizes != "" && sizes != "any" {
+			if parts := strings.SplitN(sizes, "x", 2); len(parts) == 2 {
+				if n, err := strconv.Atoi(strings.TrimSpace(parts[0])); err == nil && n >= 64 {
+					score += 12
+				}
+			}
+		}
+		if _, dup := seen[href]; dup {
+			continue
+		}
+		seen[href] = struct{}{}
+		list = append(list, iconCandidate{href: href, score: score})
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].score > list[j].score })
+	out := make([]string, 0, len(list))
+	for _, c := range list {
+		out = append(out, c.href)
+	}
+	return out
+}
+
+func sanitizeSVGPayload(data []byte) ([]byte, bool) {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(data), []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 || len(trimmed) > 512<<10 {
+		return nil, false
+	}
+	headLower := strings.ToLower(string(trimmed[:min(len(trimmed), 256)]))
+	if strings.HasPrefix(headLower, "<!doctype html") || strings.HasPrefix(headLower, "<html") {
+		return nil, false
+	}
+	if !strings.HasPrefix(headLower, "<svg") && !(strings.HasPrefix(headLower, "<?xml") && strings.Contains(headLower, "<svg")) {
+		return nil, false
+	}
+	clean := svgDangerousTag.ReplaceAll(trimmed, nil)
+	clean = svgEventAttr.ReplaceAll(clean, nil)
+	clean = svgJSProto.ReplaceAll(clean, nil)
+	if len(bytes.TrimSpace(clean)) == 0 {
+		return nil, false
+	}
+	return clean, true
+}
+
+func detectSiteIconMediaType(headerCT string, data []byte) (string, []byte, bool) {
+	if cleanSVG, ok := sanitizeSVGPayload(data); ok {
+		return "image/svg+xml", cleanSVG, true
+	}
+	if looksLikeMarkupOrSVG(data) {
+		return "", nil, false
+	}
+	if mt, ok := allowedIconMediaType(headerCT); ok {
+		return mt, data, true
+	}
+	if len(data) >= 4 && data[0] == 0x00 && data[1] == 0x00 && (data[2] == 0x01 || data[2] == 0x02) && data[3] == 0x00 {
+		return "image/x-icon", data, true
+	}
+	sniffed := strings.ToLower(http.DetectContentType(data))
+	if mt, ok := allowedIconMediaType(sniffed); ok {
+		return mt, data, true
+	}
+	return "", nil, false
+}
+
+func decodeDataImageURL(raw string) ([]byte, string, bool) {
+	if !strings.HasPrefix(strings.ToLower(raw), "data:") {
+		return nil, "", false
+	}
+	comma := strings.IndexByte(raw, ',')
+	if comma < 0 {
+		return nil, "", false
+	}
+	meta := raw[5:comma]
+	payload := raw[comma+1:]
+	isBase64 := false
+	mimeType := ""
+	for i, part := range strings.Split(meta, ";") {
+		p := strings.ToLower(strings.TrimSpace(part))
+		if i == 0 {
+			mimeType = p
+		} else if p == "base64" {
+			isBase64 = true
+		}
+	}
+	var data []byte
+	var err error
+	if isBase64 {
+		data, err = base64.StdEncoding.DecodeString(strings.TrimSpace(payload))
+		if err != nil {
+			data, err = base64.RawStdEncoding.DecodeString(strings.TrimSpace(payload))
+		}
+	} else {
+		var unescaped string
+		unescaped, err = url.PathUnescape(payload)
+		if err != nil {
+			unescaped, err = url.QueryUnescape(payload)
+		}
+		data = []byte(unescaped)
+	}
+	if err != nil || len(data) == 0 || len(data) > 512<<10 {
+		return nil, "", false
+	}
+	mt, clean, ok := detectSiteIconMediaType(mimeType, data)
+	if !ok {
+		return nil, "", false
+	}
+	return clean, mt, true
+}
+
+func (s *server) fetchSiteIconCandidate(ctx context.Context, target *url.URL) ([]byte, string, error) {
+	if !safeIconURLCtx(ctx, target) {
+		return nil, "", errors.New("unsafe icon url")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Silnav/1.0)")
+	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+	resp, err := s.iconClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("http %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10+1))
+	if err != nil || len(data) == 0 || len(data) > 512<<10 {
+		return nil, "", errors.New("invalid icon payload")
+	}
+	mt, clean, ok := detectSiteIconMediaType(resp.Header.Get("Content-Type"), data)
+	if !ok {
+		return nil, "", errors.New("not an image")
+	}
+	return clean, mt, nil
+}
+
+func (s *server) discoverSiteIcon(ctx context.Context, siteURL *url.URL) ([]byte, string, error) {
+	baseURL := siteURL
+	var candidates []string
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, siteURL.String(), nil)
+	if err == nil {
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Silnav/1.0)")
+		req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+		if resp, doErr := s.iconClient.Do(req); doErr == nil {
+			if resp.Request != nil && resp.Request.URL != nil {
+				baseURL = resp.Request.URL
+			}
+			if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+				candidates = extractIconCandidates(string(body))
+			}
+			resp.Body.Close()
+		}
+	}
+
+	origin := &url.URL{Scheme: baseURL.Scheme, Host: baseURL.Host}
+	for _, fb := range []string{"/favicon.png", "/apple-touch-icon.png", "/favicon.svg", "/favicon.ico"} {
+		candidates = append(candidates, origin.String()+fb)
+	}
+
+	tried := make(map[string]struct{})
+	attempts := 0
+	for _, raw := range candidates {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		if strings.HasPrefix(strings.ToLower(raw), "data:") {
+			if data, mt, ok := decodeDataImageURL(raw); ok {
+				return data, mt, nil
+			}
+			continue
+		}
+		resolved, parseErr := baseURL.Parse(raw)
+		if parseErr != nil {
+			continue
+		}
+		key := resolved.String()
+		if _, dup := tried[key]; dup {
+			continue
+		}
+		tried[key] = struct{}{}
+		attempts++
+		if attempts > 8 {
+			break
+		}
+		if data, mt, fetchErr := s.fetchSiteIconCandidate(ctx, resolved); fetchErr == nil {
+			return data, mt, nil
+		}
+	}
+	return nil, "", errors.New("no icon found")
+}
+
 func (s *server) handleIcon(w http.ResponseWriter, r *http.Request) {
 	authReq := fmt.Sprintf("%t", s.token != "")
 	w.Header().Set("X-Silnav-Auth-Required", authReq)
@@ -541,6 +796,45 @@ func (s *server) handleIcon(w http.ResponseWriter, r *http.Request) {
 	}
 	reqCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
+
+	if siteRaw := strings.TrimSpace(r.URL.Query().Get("site")); siteRaw != "" {
+		siteURL, err := url.Parse(siteRaw)
+		if err != nil || !safeIconURLCtx(reqCtx, siteURL) {
+			writeIconError(w, http.StatusBadRequest, "图标来源不受支持")
+			return
+		}
+		select {
+		case s.iconSem <- struct{}{}:
+			defer func() { <-s.iconSem }()
+		default:
+			writeIconError(w, http.StatusTooManyRequests, "图标请求过于频繁，请稍后重试")
+			return
+		}
+		data, mediaType, err := s.discoverSiteIcon(reqCtx, siteURL)
+		if err != nil {
+			writeIconError(w, http.StatusBadGateway, "图标获取失败")
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if s.token != "" {
+			w.Header().Set("Cache-Control", "private, max-age=86400")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		}
+		if mediaType == "image/svg+xml" {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			writeJSON(w, http.StatusOK, map[string]string{
+				"type": "image/svg+xml",
+				"data": "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(data),
+			})
+			return
+		}
+		w.Header().Set("Content-Type", mediaType)
+		_, _ = w.Write(data)
+		return
+	}
+
 	target, err := url.Parse(r.URL.Query().Get("url"))
 	if err != nil || !isAllowedIconTarget(reqCtx, target) {
 		writeIconError(w, http.StatusBadRequest, "图标来源不受支持")

@@ -1498,11 +1498,19 @@
     if(!host || isIpOrLocal(host)){ onFail(); return; }
     var parsed = new URL(url);
     var sources = [
+      parsed.origin + '/favicon.png',
       parsed.origin + '/favicon.ico',
       'https://api.iowen.cn/favicon/' + host + '.png',
       'https://favicon.im/' + encodeURIComponent(host),
       'https://icons.duckduckgo.com/ip3/' + host + '.ico',
       'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=64'
+    ];
+    var apiEndpoints = [
+      '/api/icon?site=' + encodeURIComponent(url),
+      '/api/icon?url=' + encodeURIComponent('https://api.iowen.cn/favicon/' + host + '.png'),
+      '/api/icon?url=' + encodeURIComponent('https://favicon.im/' + encodeURIComponent(host)),
+      '/api/icon?url=' + encodeURIComponent('https://icons.duckduckgo.com/ip3/' + host + '.ico'),
+      '/api/icon?url=' + encodeURIComponent('https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=64')
     ];
     var i = 0;
     var headers = {};
@@ -1521,9 +1529,8 @@
       img.src = source;
     }
     function next(){
-      if(i >= sources.length){ onFail(); return; }
-      var source = sources[i++];
-      var api = '/api/icon?url=' + encodeURIComponent(source);
+      if(i >= apiEndpoints.length){ onFail(); return; }
+      var api = apiEndpoints[i++];
       fetch(api, {cache:'no-store', headers:headers}).then(function(resp){
         if(resp.status === 401){
           stateAuthRequired = true;
@@ -1542,10 +1549,20 @@
           return null;
         }
         if(!resp.ok) throw new Error('HTTP ' + resp.status);
-        return resp.blob();
-      }).then(function(blob){
-        if(!blob) return;
-        compressIconFile(blob, onSuccess, next);
+        var ct = (resp.headers.get('Content-Type') || '').toLowerCase();
+        if(ct.indexOf('application/json') === 0){
+          return resp.json().then(function(payload){
+            if(!payload || typeof payload.data !== 'string' || !/^data:image\/svg\+xml;base64,/i.test(payload.data)){
+              throw new Error('invalid svg json');
+            }
+            return { svgDataUrl: payload.data };
+          });
+        }
+        return resp.blob().then(function(blob){ return { blob: blob }; });
+      }).then(function(result){
+        if(!result) return;
+        if(result.svgDataUrl) rasterizeIconSource(result.svgDataUrl, true, onSuccess, next);
+        else compressIconFile(result.blob, onSuccess, next);
       }).catch(next);
     }
     if(backendMode === 'static') probeStatic();
@@ -3530,27 +3547,32 @@
       mErr.textContent = '图片处理失败，请换一张图片';
     });
   });
+  function rasterizeIconSource(dataUrl, isSvg, onSuccess, onFail){
+    var img = new Image();
+    img.onerror = onFail;
+    img.onload = function(){
+      var maxSide = 128;
+      var nw = img.naturalWidth || (isSvg ? maxSide : 1);
+      var nh = img.naturalHeight || (isSvg ? maxSide : 1);
+      var longest = Math.max(nw, nh);
+      var scale = isSvg ? (maxSide / longest) : Math.min(1, maxSide / longest);
+      var width = Math.max(1, Math.round(nw * scale));
+      var height = Math.max(1, Math.round(nh * scale));
+      var canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+      var ctx = canvas.getContext('2d');
+      if(!ctx){ onFail(); return; }
+      ctx.drawImage(img, 0, 0, width, height);
+      var result = canvas.toDataURL('image/webp', .86);
+      if(!/^data:image\/webp/i.test(result)) result = canvas.toDataURL('image/png');
+      onSuccess(result);
+    };
+    img.src = dataUrl;
+  }
   function compressIconFile(file, onSuccess, onFail){
+    var isSvg = /^image\/svg\+xml/i.test(file && file.type || '');
     var reader = new FileReader();
     reader.onerror = onFail;
-    reader.onload = function(){
-      var img = new Image();
-      img.onerror = onFail;
-      img.onload = function(){
-        var maxSide = 128;
-        var scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-        var width = Math.max(1, Math.round(img.naturalWidth * scale));
-        var height = Math.max(1, Math.round(img.naturalHeight * scale));
-        var canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
-        var ctx = canvas.getContext('2d');
-        if(!ctx){ onFail(); return; }
-        ctx.drawImage(img, 0, 0, width, height);
-        var result = canvas.toDataURL('image/webp', .86);
-        if(!/^data:image\/webp/i.test(result)) result = canvas.toDataURL('image/png');
-        onSuccess(result);
-      };
-      img.src = reader.result;
-    };
+    reader.onload = function(){ rasterizeIconSource(reader.result, isSvg, onSuccess, onFail); };
     reader.readAsDataURL(file);
   }
   mIcon.addEventListener('input', function(){ iconDraft = mIcon.value.trim(); updateIconPreview(); });
@@ -3696,12 +3718,33 @@
       var fMeta = loadFolderMetas()[editingFolderId];
       if(fMeta && (!fMeta.category || fMeta.category === cat)) targetFolder = editingFolderId;
     }
-    if(nas) uls.push({ id:Date.now(), name:name, internal:internal, external:url, nas:true, icon:iconVal || undefined, iconText:iconTextVal || undefined, folder:targetFolder });
-    else uls.push({ id:Date.now(), name:name, url:url, category:cat, icon:iconVal || undefined, iconText:iconTextVal || undefined, folder:targetFolder });
+    var newId = Date.now();
+    if(nas) uls.push({ id:newId, name:name, internal:internal, external:url, nas:true, icon:iconVal || undefined, iconText:iconTextVal || undefined, folder:targetFolder });
+    else uls.push({ id:newId, name:name, url:url, category:cat, icon:iconVal || undefined, iconText:iconTextVal || undefined, folder:targetFolder });
     saveUserLinks(uls);
     activeCat = cat;
     safeSetText(STORAGE_KEYS.activeCat, activeCat);
     closeModal(); render(); showToast('网址添加成功');
+    if(!iconVal && !iconTextVal && url){
+      var autoToken = safeGetText('silnav_admin_token');
+      if(!stateAuthRequired || autoToken || backendMode === 'static'){
+        fetchFaviconUrl(url, function(autoIcon){
+          var latest = loadUserLinks();
+          var updated = false;
+          latest.forEach(function(item){
+            if(item.id === newId && !item.icon && !item.iconText){
+              item.icon = autoIcon;
+              updated = true;
+            }
+          });
+          if(updated){
+            saveUserLinks(latest);
+            render();
+            showToast('已自动获取「' + name + '」图标');
+          }
+        }, function(){}, {token:autoToken});
+      }
+    }
   });
 
   // ---------- 主题切换与设置菜单（首次打开默认深色，保留三套主题） ----------
