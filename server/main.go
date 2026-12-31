@@ -40,19 +40,21 @@ type stateData struct {
 }
 
 type server struct {
-	publicDir    string
-	dataFile     string
-	stateFile    string
-	backupDir    string
-	configFiles  []string
-	token        string
-	static       http.Handler
-	iconClient   *http.Client
-	iconSem      chan struct{}
-	speedBuf     []byte
-	speedSem     chan struct{}
-	speedLimiter *rateLimiter
-	mu           sync.Mutex
+	publicDir      string
+	dataFile       string
+	stateFile      string
+	backupDir      string
+	configFiles    []string
+	token          string
+	allowLANIcons  bool
+	static         http.Handler
+	iconClient     *http.Client
+	siteIconClient *http.Client
+	iconSem        chan struct{}
+	speedBuf       []byte
+	speedSem       chan struct{}
+	speedLimiter   *rateLimiter
+	mu             sync.Mutex
 }
 
 func main() {
@@ -61,6 +63,7 @@ func main() {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		log.Fatal(err)
 	}
+	allowLANIcons := envBoolOr("SILNAV_ALLOW_LAN_ICONS", true)
 
 	s := &server{
 		publicDir: publicDir,
@@ -71,13 +74,15 @@ func main() {
 			envOr("SILNAV_CONFIG_FILE", "/config/sites.js"),
 			"/usr/share/nginx/html/config/sites.js",
 		},
-		token:        os.Getenv("SILNAV_ADMIN_TOKEN"),
-		static:       http.FileServer(http.Dir(publicDir)),
-		iconClient:   newIconClient(),
-		iconSem:      make(chan struct{}, 4),
-		speedBuf:     newSpeedBuffer(1 << 20),
-		speedSem:     make(chan struct{}, 4),
-		speedLimiter: newRateLimiter(64, time.Minute),
+		token:          os.Getenv("SILNAV_ADMIN_TOKEN"),
+		allowLANIcons:  allowLANIcons,
+		static:         http.FileServer(http.Dir(publicDir)),
+		iconClient:     newIconClient(false),
+		siteIconClient: newIconClient(allowLANIcons),
+		iconSem:        make(chan struct{}, 4),
+		speedBuf:       newSpeedBuffer(1 << 20),
+		speedSem:       make(chan struct{}, 4),
+		speedLimiter:   newRateLimiter(64, time.Minute),
 	}
 
 	mux := http.NewServeMux()
@@ -108,6 +113,18 @@ func envOr(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func envBoolOr(key string, fallback bool) bool {
+	value := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch value {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -325,12 +342,19 @@ func allowedIconHost(host string) bool {
 }
 
 func isBlockedIP(ip net.IP) bool {
+	return isBlockedIconIP(ip, false)
+}
+
+func isBlockedIconIP(ip net.IP, allowLAN bool) bool {
 	if ip == nil {
 		return true
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
+	if ip.IsLoopback() || ip.IsUnspecified() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
 		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
+		return true
+	}
+	if !allowLAN && ip.IsPrivate() {
 		return true
 	}
 	if v4 := ip.To4(); v4 != nil {
@@ -357,33 +381,12 @@ func isBlockedIP(ip net.IP) bool {
 }
 
 func safeIconURL(target *url.URL) bool {
-	if target == nil || (target.Scheme != "https" && target.Scheme != "http") || target.Hostname() == "" {
-		return false
-	}
-	if target.User != nil {
-		return false
-	}
-	if allowedIconHost(target.Hostname()) {
-		return true
-	}
-	if ip := net.ParseIP(target.Hostname()); ip != nil {
-		return !isBlockedIP(ip)
-	}
-	ips, err := net.DefaultResolver.LookupIP(context.Background(), "ip", target.Hostname())
-	if err != nil || len(ips) == 0 {
-		return false
-	}
-	for _, ip := range ips {
-		if isBlockedIP(ip) {
-			return false
-		}
-	}
-	return true
+	return safeIconURLCtxWithLAN(context.Background(), target, false)
 }
 
 // guardedDialContext 在建立 TCP 连接前校验目标 IP，并直接使用该 IP 拨号。
 // 校验与拨号共用同一次解析结果，避免 DNS Rebinding 绕过地址检查。
-func guardedDialContext(dialer *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+func guardedDialContext(dialer *net.Dialer, allowLAN bool) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -391,7 +394,7 @@ func guardedDialContext(dialer *net.Dialer) func(context.Context, string, string
 		}
 		if !allowedIconHost(host) {
 			if ip := net.ParseIP(host); ip != nil {
-				if isBlockedIP(ip) {
+				if isBlockedIconIP(ip, allowLAN) {
 					return nil, errors.New("blocked address")
 				}
 			} else {
@@ -400,7 +403,7 @@ func guardedDialContext(dialer *net.Dialer) func(context.Context, string, string
 					return nil, errors.New("cannot resolve host")
 				}
 				for _, ip := range ips {
-					if isBlockedIP(ip) {
+					if isBlockedIconIP(ip, allowLAN) {
 						return nil, errors.New("blocked address")
 					}
 				}
@@ -411,11 +414,11 @@ func guardedDialContext(dialer *net.Dialer) func(context.Context, string, string
 	}
 }
 
-func newIconClient() *http.Client {
+func newIconClient(allowLAN bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		Proxy:                 nil,
-		DialContext:           guardedDialContext(dialer),
+		DialContext:           guardedDialContext(dialer, allowLAN),
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 5 * time.Second,
 		MaxIdleConns:          16,
@@ -425,7 +428,7 @@ func newIconClient() *http.Client {
 		Timeout:   8 * time.Second,
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 3 || !safeIconURLCtx(req.Context(), req.URL) {
+			if len(via) > 3 || !safeIconURLCtxWithLAN(req.Context(), req.URL, allowLAN) {
 				return errors.New("redirect rejected")
 			}
 			return nil
@@ -434,6 +437,10 @@ func newIconClient() *http.Client {
 }
 
 func safeIconURLCtx(ctx context.Context, target *url.URL) bool {
+	return safeIconURLCtxWithLAN(ctx, target, false)
+}
+
+func safeIconURLCtxWithLAN(ctx context.Context, target *url.URL, allowLAN bool) bool {
 	if target == nil || target.Hostname() == "" || target.User != nil {
 		return false
 	}
@@ -444,7 +451,7 @@ func safeIconURLCtx(ctx context.Context, target *url.URL) bool {
 		return true
 	}
 	if ip := net.ParseIP(target.Hostname()); ip != nil {
-		return !isBlockedIP(ip)
+		return !isBlockedIconIP(ip, allowLAN)
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -455,7 +462,7 @@ func safeIconURLCtx(ctx context.Context, target *url.URL) bool {
 		return false
 	}
 	for _, ip := range ips {
-		if isBlockedIP(ip) {
+		if isBlockedIconIP(ip, allowLAN) {
 			return false
 		}
 	}
@@ -712,8 +719,15 @@ func decodeDataImageURL(raw string) ([]byte, string, bool) {
 	return clean, mt, true
 }
 
+func (s *server) siteClient() *http.Client {
+	if s.siteIconClient != nil {
+		return s.siteIconClient
+	}
+	return s.iconClient
+}
+
 func (s *server) fetchSiteIconCandidate(ctx context.Context, target *url.URL) ([]byte, string, error) {
-	if !safeIconURLCtx(ctx, target) {
+	if !safeIconURLCtxWithLAN(ctx, target, s.allowLANIcons) {
 		return nil, "", errors.New("unsafe icon url")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
@@ -722,7 +736,7 @@ func (s *server) fetchSiteIconCandidate(ctx context.Context, target *url.URL) ([
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Silnav/1.0)")
 	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-	resp, err := s.iconClient.Do(req)
+	resp, err := s.siteClient().Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -749,7 +763,7 @@ func (s *server) discoverSiteIcon(ctx context.Context, siteURL *url.URL) ([]byte
 	if err == nil {
 		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; Silnav/1.0)")
 		req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
-		if resp, doErr := s.iconClient.Do(req); doErr == nil {
+		if resp, doErr := s.siteClient().Do(req); doErr == nil {
 			if resp.Request != nil && resp.Request.URL != nil {
 				baseURL = resp.Request.URL
 			}
@@ -827,7 +841,7 @@ func (s *server) handleIcon(w http.ResponseWriter, r *http.Request) {
 
 	if siteRaw := strings.TrimSpace(r.URL.Query().Get("site")); siteRaw != "" {
 		siteURL, err := url.Parse(siteRaw)
-		if err != nil || !safeIconURLCtx(reqCtx, siteURL) {
+		if err != nil || !safeIconURLCtxWithLAN(reqCtx, siteURL, s.allowLANIcons) {
 			writeIconError(w, http.StatusBadRequest, "图标来源不受支持")
 			return
 		}

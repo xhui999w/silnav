@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -511,5 +512,19 @@ func TestExtractIconCandidatesAndSanitizeSVG(t *testing.T) {
 	}
 	if isAuthGatePage(nil, `<html><head><title>拾光 Loom</title></head></html>`) {
 		t.Fatalf("normal app page should not be flagged as auth gate")
+	}
+
+	// LAN IP policy: RFC1918 allowed only when allowLAN=true; loopback and link-local always blocked.
+	if isBlockedIconIP(net.ParseIP("192.168.1.10"), true) {
+		t.Fatalf("RFC1918 LAN IP should be allowed when allowLAN=true")
+	}
+	if !isBlockedIconIP(net.ParseIP("192.168.1.10"), false) {
+		t.Fatalf("RFC1918 LAN IP should be blocked when allowLAN=false")
+	}
+	if !isBlockedIconIP(net.ParseIP("127.0.0.1"), true) {
+		t.Fatalf("loopback must remain blocked even when allowLAN=true")
+	}
+	if !isBlockedIconIP(net.ParseIP("169.254.169.254"), true) {
+		t.Fatalf("link-local metadata IP must remain blocked even when allowLAN=true")
 	}
 }

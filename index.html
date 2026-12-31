@@ -1489,15 +1489,66 @@
     if(callback) callback(token);
   });
 
-  function isIpOrLocal(host){
-    return host === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+  function isLoopbackHost(host){
+    var h = String(host || '').toLowerCase();
+    return h === 'localhost' || h === '::1' || h === '[::1]' || h === '0.0.0.0' || /^127\./.test(h);
   }
-  function fetchFaviconUrl(url, onSuccess, onFail, opts){
-    var host;
-    try { host = new URL(url).hostname; } catch(e){ onFail(); return; }
-    if(!host || isIpOrLocal(host)){ onFail(); return; }
-    var parsed = new URL(url);
-    var sources = [
+  function isIpOrLocal(host){
+    var h = String(host || '').toLowerCase();
+    return isLoopbackHost(h) || /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || /\.local$/i.test(h) || h.indexOf(':') >= 0;
+  }
+  function normalizeIconFetchUrl(raw, preferHttp){
+    var s = String(raw || '').trim();
+    if(!s) return '';
+    if(!/^https?:\/\//i.test(s)){
+      var looksLan = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+\.local)(?:[:/]|$)/i.test(s);
+      s = ((preferHttp || looksLan) ? 'http://' : 'https://') + s;
+    }
+    try {
+      var u = new URL(s);
+      if((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname) return '';
+      if(isLoopbackHost(u.hostname)) return '';
+      return u.href;
+    } catch(e){
+      return '';
+    }
+  }
+  function fetchFaviconUrl(urlOrList, onSuccess, onFail, opts){
+    var list = Array.isArray(urlOrList) ? urlOrList : [urlOrList];
+    var validUrls = [];
+    list.forEach(function(item){
+      var u = normalizeIconFetchUrl(item, false);
+      if(u && validUrls.indexOf(u) < 0) validUrls.push(u);
+    });
+    if(!validUrls.length){ onFail(); return; }
+    var lastAuthGate = null;
+    var idx = 0;
+    function tryNextUrl(){
+      if(idx >= validUrls.length){
+        onFail(lastAuthGate || undefined);
+        return;
+      }
+      fetchSingleFaviconUrl(validUrls[idx++], onSuccess, function(info){
+        if(info && (info.authRequired || info.forbidden)){
+          onFail(info);
+          return;
+        }
+        if(info && info.authGate) lastAuthGate = info;
+        tryNextUrl();
+      }, opts);
+    }
+    tryNextUrl();
+  }
+  function fetchSingleFaviconUrl(url, onSuccess, onFail, opts){
+    var parsed, host;
+    try { parsed = new URL(url); host = parsed.hostname; } catch(e){ onFail(); return; }
+    if(!host || isLoopbackHost(host)){ onFail(); return; }
+    var lanOnly = isIpOrLocal(host);
+    var sources = lanOnly ? [
+      parsed.origin + '/favicon.svg',
+      parsed.origin + '/favicon.png',
+      parsed.origin + '/favicon.ico'
+    ] : [
       parsed.origin + '/favicon.png',
       parsed.origin + '/favicon.ico',
       'https://api.iowen.cn/favicon/' + host + '.png',
@@ -1505,7 +1556,9 @@
       'https://icons.duckduckgo.com/ip3/' + host + '.ico',
       'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(host) + '&sz=64'
     ];
-    var apiEndpoints = [
+    var apiEndpoints = lanOnly ? [
+      '/api/icon?site=' + encodeURIComponent(url)
+    ] : [
       '/api/icon?site=' + encodeURIComponent(url),
       '/api/icon?url=' + encodeURIComponent('https://api.iowen.cn/favicon/' + host + '.png'),
       '/api/icon?url=' + encodeURIComponent('https://favicon.im/' + encodeURIComponent(host)),
@@ -3455,8 +3508,8 @@
   function updateNasFields(){
     var nas = isNasForm();
     mNasFields.style.display = nas ? 'block' : 'none';
-    mUrlLabel.textContent = nas ? '外网网址' : '网址';
-    mUrl.placeholder = nas ? '例如：https://example.com' : 'https://www.bilibili.com';
+    mUrlLabel.textContent = nas ? '外网网址（可选）' : '网址';
+    mUrl.placeholder = nas ? '例如：https://example.com（无外网可留空）' : 'https://www.bilibili.com';
   }
 
   function openModal(presetCat, opts){
@@ -3615,17 +3668,35 @@
   });
   document.getElementById('mFetchIcon').addEventListener('click', function(){
     var button = this;
-    var raw = mUrl.value.trim();
-    if(!raw){ mErr.textContent = isNasForm() ? '请先填写外网网址' : '请先填写网址'; return; }
-    if(!/^https?:\/\//i.test(raw)) raw = 'https://' + raw;
-    var host;
-    try { host = new URL(raw).hostname; } catch(e){ mErr.textContent = '网址无效'; return; }
-    if(isIpOrLocal(host)){ mErr.textContent = '本地或内网地址无法在线获取图标'; return; }
+    var candidates = [];
+    var nas = isNasForm();
+    var rawExt = mUrl.value.trim();
+    var rawInt = nas ? mInternal.value.trim() : '';
+    if(!rawExt && !rawInt){
+      mErr.textContent = nas ? '请先填写内网网址或外网网址' : '请先填写网址';
+      return;
+    }
+    var hasLoopbackOnly = false;
+    function pushCandidate(raw, preferHttp){
+      if(!raw) return;
+      var full = /^https?:\/\//i.test(raw) ? raw : ((preferHttp ? 'http://' : 'https://') + raw);
+      try {
+        var u = new URL(full);
+        if(isLoopbackHost(u.hostname)){ hasLoopbackOnly = true; return; }
+        if(candidates.indexOf(u.href) < 0) candidates.push(u.href);
+      } catch(e){}
+    }
+    pushCandidate(rawExt, false);
+    pushCandidate(rawInt, true);
+    if(!candidates.length){
+      mErr.textContent = hasLoopbackOnly ? '本机回环地址无法获取图标' : '网址无效';
+      return;
+    }
     function runFetch(token, retried){
       mErr.textContent = '';
       button.disabled = true;
       button.textContent = '获取中…';
-      fetchFaviconUrl(raw, function(source){
+      fetchFaviconUrl(candidates, function(source){
         setIconDraft(source);
         button.disabled = false;
         button.textContent = '一键获取图标';
@@ -3667,14 +3738,13 @@
     var url = mUrl.value.trim();
     var internal = mInternal.value.trim();
     if(nas){
-      if(!internal){ mErr.textContent = '请填写内网网址'; return; }
-      if(!url){ mErr.textContent = '请填写外网网址'; return; }
-      if(!/^https?:\/\//i.test(internal)) internal = 'http://' + internal;
-      if(!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      if(!internal && !url){ mErr.textContent = '请至少填写内网网址或外网网址'; return; }
+      if(internal && !/^https?:\/\//i.test(internal)) internal = 'http://' + internal;
+      if(url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
       cat = 'NAS';
     } else {
       if(!url){ mErr.textContent = '请填写网址'; return; }
-      if(!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      if(!/^https?:\/\//i.test(url)) url = (/^(?:\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9-]+\.local)(?:[:/]|$)/i.test(url) ? 'http://' : 'https://') + url;
     }
     var icon = iconDraft.trim();
     var iconVal = icon ? icon : '';
@@ -3735,10 +3805,11 @@
     activeCat = cat;
     safeSetText(STORAGE_KEYS.activeCat, activeCat);
     closeModal(); render(); showToast('网址添加成功');
-    if(!iconVal && !iconTextVal && url){
+    var autoUrls = [url, internal].filter(Boolean);
+    if(!iconVal && !iconTextVal && autoUrls.length){
       var autoToken = safeGetText('silnav_admin_token');
       if(!stateAuthRequired || autoToken || backendMode === 'static'){
-        fetchFaviconUrl(url, function(autoIcon){
+        fetchFaviconUrl(autoUrls, function(autoIcon){
           var latest = loadUserLinks();
           var updated = false;
           latest.forEach(function(item){
@@ -4058,9 +4129,9 @@
     (cfg.nas || []).forEach(function(link, i){
       var id = 'nas:' + i, ov = state.overrides[id] || {};
       if(state.hidden.indexOf(id) >= 0) return;
-      var u = ov.external || link.external || ov.internal || link.internal;
-      if(!(ov.icon || link.icon || ov.iconText || link.iconText) && u){
-        tasks.push({kind:'override', id:id, url:u});
+      var urls = [ov.external || link.external, ov.internal || link.internal].filter(Boolean);
+      if(!(ov.icon || link.icon || ov.iconText || link.iconText) && urls.length){
+        tasks.push({kind:'override', id:id, url:urls});
       }
     });
     var scope = (mode === 'internal') ? cfg.internal : cfg.external;
@@ -4077,9 +4148,9 @@
     });
     state.userLinks.forEach(function(link){
       if(state.hidden.indexOf('user:' + link.id) >= 0) return;
-      var u = link.external || link.url || link.internal;
-      if(!link.icon && !link.iconText && u){
-        tasks.push({kind:'user', uid:link.id, url:u});
+      var urls = [link.external || link.url, link.internal].filter(Boolean);
+      if(!link.icon && !link.iconText && urls.length){
+        tasks.push({kind:'user', uid:link.id, url:urls});
       }
     });
     if(!tasks.length){ showToast('没有缺失图标的网址'); return; }
