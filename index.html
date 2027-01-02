@@ -1302,6 +1302,7 @@
   var isDraggingChip = false;
 
   function isStaticApiResponse(response){
+    if(backendMode === 'server') return false;
     if(response.status === 404 || response.status === 405 ||
       response.status === 501){
       return true;
@@ -1309,7 +1310,17 @@
     var ct = (response.headers.get('Content-Type') || '').toLowerCase();
     return response.ok && ct.indexOf('application/json') < 0;
   }
+  function isStaticIconApiResponse(response){
+    if(backendMode === 'server') return false;
+    if(response.status === 404 || response.status === 405 ||
+      response.status === 501){
+      return true;
+    }
+    var ct = (response.headers.get('Content-Type') || '').toLowerCase();
+    return response.ok && ct.indexOf('text/html') >= 0;
+  }
   function enterStaticMode(){
+    if(backendMode === 'server') return;
     backendMode = 'static';
     orderAuthRequired = false;
     stateAuthRequired = false;
@@ -1601,7 +1612,7 @@
           });
           return null;
         }
-        if(isStaticApiResponse(resp)){
+        if(isStaticIconApiResponse(resp)){
           enterStaticMode();
           i = 0;
           probeStatic();
@@ -1639,7 +1650,8 @@
     activeCat: 'nav_active_cat',
     speedHistory: 'nav_speed_history',
     localOrder: 'nav_order',
-    remoteMigrated: 'nav_remote_migrated_v1'
+    remoteMigrated: 'nav_remote_migrated_v1',
+    pendingSync: 'nav_pending_sync_v1'
   };
   var storageWarningShown = false;
   var toastTimer = null;
@@ -1780,6 +1792,7 @@
     stateConflictBlocked = false;
     stateSaveQueued = false;
     stateSaveQueuedMigration = false;
+    safeRemove(STORAGE_KEYS.pendingSync);
     loadRemoteOrder();
     loadRemoteState().then(function(ok){
       if(ok) showToast('已同步 NAS 最新数据，可继续编辑');
@@ -1796,7 +1809,7 @@
       }
     );
   }
-  function flushSharedStateSave(retriedAuth){
+  function flushSharedStateSave(retriedAuth, retriedConflict){
     if(backendMode === 'static') return;
     if(stateConflictBlocked){
       showStateConflictToast();
@@ -1812,7 +1825,7 @@
         requestAdminToken(
           function(){
             stateTokenPromptOpen = false;
-            flushSharedStateSave(true);
+            flushSharedStateSave(true, retriedConflict);
           },
           function(){
             stateTokenPromptOpen = false;
@@ -1839,7 +1852,13 @@
         enterStaticMode();
         return null;
       }
-      if(response.ok) return response.json();
+      var ct = (response.headers.get('Content-Type') || '').toLowerCase();
+      if(response.ok){
+        if(ct.indexOf('application/json') < 0){
+          throw new Error('登录状态可能已过期，请刷新页面后重试');
+        }
+        return response.json();
+      }
       return response.json().catch(function(){ return {}; }).then(function(b){
         var err = new Error(b.error || ('HTTP ' + response.status));
         err.status = response.status;
@@ -1851,11 +1870,12 @@
       if(typeof saved.revision === 'number'){
         sharedState.revision = saved.revision;
       }
+      if(!stateSaveQueued) safeRemove(STORAGE_KEYS.pendingSync);
       if(migration){
         safeSetText(STORAGE_KEYS.remoteMigrated, '1');
         showToast('本机原有网址和图标已迁移到 NAS');
       }
-      if(stateSaveQueued) flushSharedStateSave(false);
+      if(stateSaveQueued) flushSharedStateSave(false, false);
     }).catch(function(error){
       stateSaveInFlight = false;
       if(error.status === 401){
@@ -1864,13 +1884,33 @@
         if(!retriedAuth){
           stateSaveQueued = true;
           if(migration) stateSaveQueuedMigration = true;
-          flushSharedStateSave(true);
+          flushSharedStateSave(true, retriedConflict);
           return;
         }
         showToast('管理令牌不正确，修改未同步到 NAS', 'error');
         return;
       }
       if(error.status === 409){
+        if(!retriedConflict){
+          fetch('/api/state', {cache:'no-store'}).then(function(r){
+            if(!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          }).then(function(latest){
+            if(!validStateData(latest)) throw new Error('数据格式错误');
+            sharedState = mergeStates(latest, sharedState);
+            cacheSharedState();
+            render();
+            stateSaveQueued = true;
+            if(migration) stateSaveQueuedMigration = true;
+            flushSharedStateSave(retriedAuth, true);
+          }).catch(function(){
+            stateConflictBlocked = true;
+            stateSaveQueued = false;
+            stateSaveQueuedMigration = false;
+            showStateConflictToast();
+          });
+          return;
+        }
         stateConflictBlocked = true;
         stateSaveQueued = false;
         stateSaveQueuedMigration = false;
@@ -1882,6 +1922,7 @@
   }
   function saveSharedState(migration){
     if(backendMode === 'static') return;
+    safeSetText(STORAGE_KEYS.pendingSync, '1');
     if(stateConflictBlocked){
       showStateConflictToast();
       return;
@@ -1891,7 +1932,7 @@
     clearTimeout(stateSaveTimer);
     if(stateSaveInFlight) return;
     stateSaveTimer = setTimeout(function(){
-      flushSharedStateSave(false);
+      flushSharedStateSave(false, false);
     }, migration ? 0 : 120);
   }
   function loadRemoteState(){
@@ -1919,12 +1960,18 @@
       if(!validStateData(data)) throw new Error('数据格式错误');
       var remoteInit = Number(data.revision) > 0 || !!stateHasChanges(data);
       var migrated = safeGetText(STORAGE_KEYS.remoteMigrated);
+      var hasPending = safeGetText(STORAGE_KEYS.pendingSync) === '1';
       var shouldMigrate = !remoteInit && !migrated &&
         !!stateHasChanges(existing);
-      sharedState = shouldMigrate ? mergeStates(data, existing) : data;
+      var shouldMergePending = hasPending && !!stateHasChanges(existing);
+      sharedState = (shouldMigrate || shouldMergePending) ? mergeStates(data, existing) : data;
       cacheSharedState();
       if(shouldMigrate) saveSharedState(true);
-      else safeSetText(STORAGE_KEYS.remoteMigrated, '1');
+      else if(shouldMergePending){
+        safeSetText(STORAGE_KEYS.remoteMigrated, '1');
+        saveSharedState(false);
+        showToast('已自动合并并同步未保存的本机网址');
+      } else safeSetText(STORAGE_KEYS.remoteMigrated, '1');
       render();
       return true;
     }).catch(function(error){
